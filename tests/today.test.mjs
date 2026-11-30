@@ -1,0 +1,329 @@
+// Today 国内 / 国际渠道（全部 stub fetch，不发真实请求、不写宿主）。
+//
+// 覆盖三件最容易回归的事：
+//   ① Cookie 归一化：用户会从 DevTools / cURL / JSON 各种形态粘贴；
+//   ② 协议链：Cookie→/api/token 换 JWT（内存缓存，401 强刷一次）→ /v1/* 带 Bearer；
+//   ③ 轮询式对话：POST /v1/messages 后轮询到 completed，按宿主需要出 JSON 或 SSE。
+//
+// 真机未验证：本机没有 Today 账号 Cookie，本文件只证明协议拼装正确（单测通过、真机未验证）。
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+const {
+  TODAY,
+  TODAY_INTL,
+  TODAY_KNOWN_MODELS,
+  normalizeTodayCookieInput,
+  detectRealmHint,
+  parseTodayModelsFromPricingStatus,
+  resolveTodayModelEntry,
+  optionIdOf,
+  buildTodayPrompt,
+  textOfTodayMessage,
+  classifyTodayStatus,
+  fallbackModelsOf,
+  makeTodayChannel,
+} = await import('../src/today-shared.mjs')
+const { todayChannel } = await import('../src/today.mjs')
+const { todayIntlChannel } = await import('../src/today-intl.mjs')
+
+// ── fetch 桩 ──────────────────────────────────────────────────────────────
+
+const json = (body, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: { 'content-type': 'application/json' },
+})
+
+function installFetch(handler) {
+  const original = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method ?? 'GET', init })
+    return handler(String(url), init)
+  }
+  return { calls, restore: () => { globalThis.fetch = original } }
+}
+
+/** 统一的 successful 路由：token → model-option → messages → conversations。 */
+function happyRoutes(overrides = {}) {
+  return (url, init) => {
+    const method = init.method ?? 'GET'
+    if (url.endsWith('/api/token')) return overrides.token ?? json({ token: overrides.jwt ?? 'JWT-1', expiresIn: 3600 })
+    if (url.includes('/v1/pricing/model-option')) return overrides.modelOption ?? json({ ok: true })
+    if (url.includes('/v1/messages')) return overrides.messages ?? json({ threadId: 'thread-1', messageId: 'mid-1' })
+    if (url.includes('/v1/conversations/messages')) {
+      return overrides.conversations ?? json({
+        items: [{
+          threadId: 'thread-1',
+          role: 'assistant',
+          state: 'completed',
+          body: { parts: [{ messageType: 'text', content: { text: '你好，我是 Today' } }] },
+        }],
+      })
+    }
+    if (url.includes('/v1/pricing/status')) {
+      const v = overrides.status
+      return typeof v === 'function' ? v() : (v ?? json({ status: { modelOptions: { options: [] } } }))
+    }
+    return json({}, 404)
+  }
+}
+
+// ── Cookie 归一化 ─────────────────────────────────────────────────────────
+
+test('Cookie 归一化：裸串 / 前缀 / 多行 / JSON / PowerShell 形态', () => {
+  assert.equal(normalizeTodayCookieInput('session_token=abc.def').text, 'session_token=abc.def')
+  assert.equal(
+    normalizeTodayCookieInput('Cookie: session_token=abc; other=1').text,
+    'session_token=abc; other=1',
+  )
+  // 属性键剔除
+  assert.equal(
+    normalizeTodayCookieInput('session_token=abc; Path=/; Domain=todayai.cn; HttpOnly').text,
+    'session_token=abc',
+  )
+  // 多行（tab 分隔）
+  assert.equal(
+    normalizeTodayCookieInput('session_token=abc\tfoo=2').text,
+    'session_token=abc; foo=2',
+  )
+  // JSON 数组形态
+  assert.equal(
+    normalizeTodayCookieInput('[{"name":"session_token","value":"x.y"}]').text,
+    'session_token=x.y',
+  )
+  // JSON 对象 cookie_raw 形态
+  assert.equal(
+    normalizeTodayCookieInput('{"cookie_raw":"session_token=zzz"}').text,
+    'session_token=zzz',
+  )
+  // PowerShell System.Net.Cookie 形态
+  assert.equal(
+    normalizeTodayCookieInput('new System.Net.Cookie("session_token","p.q")').text,
+    'session_token=p.q',
+  )
+  // 空
+  assert.equal(normalizeTodayCookieInput('').text, '')
+  assert.equal(normalizeTodayCookieInput(undefined).text, '')
+})
+
+test('detectRealmHint 能区分两站（用于误填提示）', () => {
+  assert.equal(detectRealmHint('x=1; Domain=todayai.cn'), 'cn')
+  assert.equal(detectRealmHint('x=1; Domain=mytoday.cn'), 'cn')
+  assert.equal(detectRealmHint('x=1; Domain=today.ai'), 'global')
+  assert.equal(detectRealmHint('nothing here'), undefined)
+})
+
+// ── 模型解析 ──────────────────────────────────────────────────────────────
+
+test('parseTodayModelsFromPricingStatus：跳过 disabled、剥 model. 前缀、已知才有 limit', () => {
+  const models = parseTodayModelsFromPricingStatus({
+    status: {
+      modelOptions: {
+        options: [
+          { id: 'model.deepseek-v4.1-flash', display: { title: 'DeepSeek V4.1 Flash' } },
+          { id: 'model.glm-5.3', disabled: true },
+          { id: 'model.brand-new-model' },
+        ],
+      },
+    },
+  })
+  assert.deepEqual(Object.keys(models).sort(), ['brand-new-model', 'deepseek-v4.1-flash'])
+  assert.deepEqual(models['deepseek-v4.1-flash'].limit, { context: 131_072, output: 8192 })
+  // 未知模型不虚构 limit（假分母比没有更糟）
+  assert.equal(models['brand-new-model'].limit, undefined)
+  assert.equal(models['brand-new-model'].name, 'brand-new-model')
+})
+
+test('resolveTodayModelEntry / optionIdOf：已知映射、未知透传 model.<bare>', () => {
+  assert.equal(resolveTodayModelEntry('deepseek-v4.1-flash').name, 'DeepSeek V4.1 Flash')
+  assert.equal(resolveTodayModelEntry('model.glm-5.3').id, 'glm-5.3')
+  assert.equal(resolveTodayModelEntry('nope'), undefined)
+  assert.equal(optionIdOf('glm-5.3'), 'model.glm-5.3')
+  assert.equal(optionIdOf('model.glm-5.3'), 'model.glm-5.3')
+  assert.equal(optionIdOf('mystery'), 'model.mystery')
+})
+
+test('buildTodayPrompt：系统指令 / 历史对话 / 当前消息三段', () => {
+  const prompt = buildTodayPrompt([
+    { role: 'system', content: '你是助手' },
+    { role: 'user', content: '第一问' },
+    { role: 'assistant', content: '第一答' },
+    { role: 'user', content: '第二问' },
+  ])
+  assert.match(prompt, /\[系统指令\]\n你是助手/)
+  assert.match(prompt, /\[历史对话\]\n用户：第一问\n助手：第一答/)
+  assert.match(prompt, /\[当前消息\]\n第二问$/)
+})
+
+test('textOfTodayMessage：拼接 body.parts 里 text 段', () => {
+  assert.equal(
+    textOfTodayMessage({ body: { parts: [{ messageType: 'text', content: { text: 'AB' } }, { messageType: 'text', content: { text: 'C' } }] } }),
+    'ABC',
+  )
+  assert.equal(textOfTodayMessage({ content: 'plain' }), 'plain')
+  assert.equal(textOfTodayMessage({}), '')
+})
+
+test('classifyTodayStatus：401→auth / 429 / 402 / 5xx→server', () => {
+  assert.deepEqual(classifyTodayStatus(401), { kind: 'auth', status: 401 })
+  assert.deepEqual(classifyTodayStatus(429), { kind: 'rate_limit', status: 429 })
+  assert.deepEqual(classifyTodayStatus(402), { kind: 'quota', status: 402 })
+  assert.deepEqual(classifyTodayStatus(503), { kind: 'server', status: 502 })
+  assert.deepEqual(classifyTodayStatus(422), { kind: 'invalid_request', status: 400 })
+})
+
+// ── 渠道对象形状 ─────────────────────────────────────────────────────────
+
+test('两条渠道 id / displayName / fallbackModels 正确且互不相同', () => {
+  assert.equal(todayChannel.id, 'today')
+  assert.equal(todayIntlChannel.id, 'today-intl')
+  assert.equal(todayChannel.displayName, 'Today (国内版)')
+  assert.equal(todayIntlChannel.displayName, 'Today (国际版)')
+  // fallbackModels 必须是普通对象（聚合层 Object.keys 取数量）
+  assert.deepEqual(Object.keys(todayChannel.fallbackModels).sort(), TODAY_KNOWN_MODELS.map((m) => m.id).sort())
+  assert.equal(typeof todayChannel.catalog, 'function')
+  assert.equal(typeof todayChannel.chat, 'function')
+  assert.equal(todayChannel.checkin().outcome, 'inactive')
+  // 只在 Cookie 缺失时判过期
+  assert.equal(todayChannel.expired({}), true)
+  assert.equal(todayChannel.expired({ cookie: 'session_token=x' }), false)
+})
+
+// ── 目录：JWT 换取与缓存 ─────────────────────────────────────────────────
+
+test('catalog：Cookie→JWT→/v1/pricing/status，JWT 有缓存只换一次', async () => {
+  // ⚠️ 每次调用都要**新建** Response：Response body 只能读一次，复用会让第二次退兜底
+  const stub = installFetch(happyRoutes({
+    status: () => json({ status: { modelOptions: { options: [{ id: 'model.glm-5.3' }] } } }),
+  }))
+  try {
+    const channel = makeTodayChannel(TODAY)
+    const first = await channel.catalog({ cookie: 'session_token=cache-test-1' })
+    const second = await channel.catalog({ cookie: 'session_token=cache-test-1' })
+    assert.deepEqual(Object.keys(first), ['glm-5.3'])
+    assert.deepEqual(Object.keys(second), ['glm-5.3'])
+    const tokenCalls = stub.calls.filter((c) => c.url.endsWith('/api/token'))
+    assert.equal(tokenCalls.length, 1, 'JWT 应命中缓存，第二次不再换 token')
+    // 请求带 Bearer
+    const statusCall = stub.calls.find((c) => c.url.includes('/v1/pricing/status'))
+    assert.equal(statusCall.init.headers.authorization, 'Bearer JWT-1')
+  } finally { stub.restore() }
+})
+
+test('catalog：未登录 / 401 一律退兜底目录', async () => {
+  const noCookie = makeTodayChannel(TODAY)
+  const fallback = await noCookie.catalog({})
+  assert.deepEqual(Object.keys(fallback).sort(), TODAY_KNOWN_MODELS.map((m) => m.id).sort())
+
+  const stub = installFetch(() => json({ error: 'denied' }, 401))
+  try {
+    const channel = makeTodayChannel(TODAY)
+    const out = await channel.catalog({ cookie: 'session_token=dead-cookie-401' })
+    assert.deepEqual(Object.keys(out).sort(), TODAY_KNOWN_MODELS.map((m) => m.id).sort())
+  } finally { stub.restore() }
+})
+
+// ── 对话：非流式 ─────────────────────────────────────────────────────────
+
+test('chat 非流式：发消息 + 轮询 completed → OpenAI JSON', async () => {
+  const stub = installFetch(happyRoutes())
+  try {
+    const channel = makeTodayChannel(TODAY)
+    const res = await channel.chat(
+      { cookie: 'session_token=chat-nonstream-1' },
+      { body: { model: 'deepseek-v4.1-flash', stream: false, messages: [{ role: 'user', content: '在吗' }] } },
+    )
+    assert.equal(res.status, 200)
+    const data = await res.json()
+    assert.equal(data.object, 'chat.completion')
+    assert.equal(data.choices[0].message.content, '你好，我是 Today')
+    // 切模型打过一次
+    assert.ok(stub.calls.some((c) => c.url.includes('/v1/pricing/model-option')))
+    // 发消息 body 是 Today 的形态
+    const send = stub.calls.find((c) => c.url.includes('/v1/messages'))
+    const sentBody = JSON.parse(send.init.body)
+    assert.equal(sentBody.channel, 'main')
+    assert.equal(sentBody.messageType, 'text')
+    assert.match(sentBody.clientMessageId, /^msg_[0-9a-f]+$/)
+  } finally { stub.restore() }
+})
+
+// ── 对话：流式 ───────────────────────────────────────────────────────────
+
+test('chat 流式：SSE chunk 含 delta 与 [DONE]', async () => {
+  const stub = installFetch(happyRoutes())
+  try {
+    const channel = makeTodayChannel(TODAY)
+    const res = await channel.chat(
+      { cookie: 'session_token=chat-stream-1' },
+      { body: { model: 'deepseek-v4.1-flash', stream: true, messages: [{ role: 'user', content: '在吗' }] } },
+    )
+    assert.equal(res.headers.get('content-type'), 'text/event-stream; charset=utf-8')
+    const text = await res.text()
+    assert.match(text, /"object":"chat.completion.chunk"/)
+    assert.match(text, /你好，我是 Today/)
+    assert.match(text, /data: \[DONE\]/)
+  } finally { stub.restore() }
+})
+
+// ── 错误分流 ─────────────────────────────────────────────────────────────
+
+test('chat：无 Cookie → 401 且带 X-Magpie-Sign-In', async () => {
+  const channel = makeTodayChannel(TODAY)
+  const res = await channel.chat({}, { body: { messages: [{ role: 'user', content: 'x' }] } })
+  assert.equal(res.status, 401)
+  assert.equal(res.headers.get('X-Magpie-Sign-In'), 'expired')
+  assert.equal((await res.json()).error.type, 'auth_error')
+})
+
+test('chat：发消息 429 → 429（让 magpie 换号）', async () => {
+  const stub = installFetch(happyRoutes({ messages: json({ error: 'rate limited' }, 429) }))
+  try {
+    const channel = makeTodayChannel(TODAY)
+    const res = await channel.chat(
+      { cookie: 'session_token=chat-429-1' },
+      { body: { model: 'glm-5.3', stream: false, messages: [{ role: 'user', content: 'x' }] } },
+    )
+    assert.equal(res.status, 429)
+  } finally { stub.restore() }
+})
+
+test('chat：发消息 402 → 402（额度不足）', async () => {
+  const stub = installFetch(happyRoutes({ messages: json({ error: 'no quota' }, 402) }))
+  try {
+    const channel = makeTodayChannel(TODAY)
+    const res = await channel.chat(
+      { cookie: 'session_token=chat-402-1' },
+      { body: { model: 'glm-5.3', stream: false, messages: [{ role: 'user', content: 'x' }] } },
+    )
+    assert.equal(res.status, 402)
+  } finally { stub.restore() }
+})
+
+test('chat：轮询中途 401 → 401 + 摘号（会话过期）', async () => {
+  let tokenCalls = 0
+  const stub = installFetch((url, init) => {
+    if (url.endsWith('/api/token')) return json({ token: `JWT-${++tokenCalls}`, expiresIn: 3600 })
+    if (url.includes('/v1/pricing/model-option')) return json({ ok: true })
+    if (url.includes('/v1/messages')) return json({ threadId: 't', messageId: 'm' })
+    if (url.includes('/v1/conversations/messages')) return json({ error: 'expired' }, 401)
+    return json({}, 404)
+  })
+  try {
+    const channel = makeTodayChannel(TODAY)
+    const res = await channel.chat(
+      { cookie: 'session_token=chat-expire-1' },
+      { body: { model: 'glm-5.3', stream: false, messages: [{ role: 'user', content: 'x' }] } },
+    )
+    assert.equal(res.status, 401)
+    assert.equal(res.headers.get('X-Magpie-Sign-In'), 'expired')
+  } finally { stub.restore() }
+})
+
+test('fallbackModelsOf：普通对象、含 limit', () => {
+  const fb = fallbackModelsOf()
+  assert.deepEqual(Object.keys(fb).sort(), TODAY_KNOWN_MODELS.map((m) => m.id).sort())
+  assert.deepEqual(fb['glm-5.3'].limit, { context: 131_072, output: 8192 })
+})

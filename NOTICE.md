@@ -71,3 +71,18 @@ Raccoon、MiniMax Code、ZCode、Gemini），故这些**不在**本插件内 —
   `chat` 代理（目录短名 → 完整模型 id）、用量窗口组装。
 - **商标**：七牛云 / Qiniu / Conatus 及其模型名归七牛云及其各自权利人所有。本插件只让用户
   用**自己的账号**访问七牛云已开通的服务。
+
+### Today 渠道（`hub-today` / `hub-today-intl`）— 协议移植自 iJetLi/dsh-providers-hub
+
+- **来源**：[iJetLi/dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub)（原项目，
+  见 [UPSTREAM.md](./UPSTREAM.md)）的 `src/today-product.ts` / `today.ts` / `today-adapter.ts` /
+  `today-rpc.ts` / `today-auth.ts`（提交 `1559b54e`，已修复 PR #185 审计指出的 6 项缺陷）。
+- **协议事实**：来自对公开 Web 端点（`todayai.cn` / `today.ai`）的实测观察 —— Cookie 换短命 JWT、
+  `/v1/pricing/*`、`/v1/messages` 单条消息 + `/v1/conversations/messages` 轮询。**本仓库是重新实现，
+  不含上游源码**。
+- **与上游的差异**：
+  - 上游 `provider-registry` 要求 id 纯小写字母（国际版叫 `todayintl`）；本仓库 id 允许连字符，
+    国际版用 `today-intl`（→ 供应商 `hub-today-intl`）。
+  - 上游提供邮箱 OTP 登录（仅国际版）；本仓库统一走**粘贴会话 Cookie**（与本仓 qiniu / 灵犀
+    的 `apiAuth` 形态一致），没有起浏览器或 OTP 流程。
+- **商标**：Today 及其模型名归其各自权利人所有。本插件只让用户用**自己的账号**访问其已开通的服务。

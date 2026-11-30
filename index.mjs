@@ -44,6 +44,8 @@ import { lobsteraiChannel } from './src/lobsterai.mjs'
 import { magicrewChannel, magicrewIntlChannel } from './src/magicrew.mjs'
 import { autoclawChannel, autoclawCnChannel } from './src/autoclaw.mjs'
 import { marvisChannel } from './src/marvis.mjs'
+import { todayChannel } from './src/today.mjs'
+import { todayIntlChannel } from './src/today-intl.mjs'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -89,6 +91,9 @@ export const HubMonkeycodeIntlPlugin = lazy.monkeycode ? makeHubPlugin(lazy.monk
 export const HubAutoclawPlugin = makeHubPlugin(autoclawChannel)
 export const HubAutoclawCnPlugin = makeHubPlugin(autoclawCnChannel)
 export const HubBaizhiPlugin = lazy.baizhi ? makeHubPlugin(lazy.baizhi.baizhiChannel) : undefined
+// Today 国内 / 国际（cookie 型，随包发布）：两站账号/Cookie/配额独立，两条供应商
+export const HubTodayPlugin = makeHubPlugin(todayChannel)
+export const HubTodayIntlPlugin = makeHubPlugin(todayIntlChannel)
 
 /** provider id → 插件函数（测试用；**对象**导出不会被 magpie 当插件）。 */
 export const HUB_PLUGINS = {
@@ -108,6 +113,8 @@ export const HUB_PLUGINS = {
   ...(HubMonkeycodeIntlPlugin === undefined ? {} : { HubMonkeycodeIntlPlugin }),
   HubAutoclawPlugin,
   HubAutoclawCnPlugin,
+  HubTodayPlugin,
+  HubTodayIntlPlugin,
   ...(HubBaizhiPlugin === undefined ? {} : { HubBaizhiPlugin }),
 }
 

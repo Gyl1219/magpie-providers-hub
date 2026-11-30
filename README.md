@@ -353,13 +353,16 @@ OpenAI↔Anthropic 翻译、目录口径、设备码认证、额度到期分档�
 ## 结构
 
 ```
-index.mjs                  七个具名插件导出（每个渠道一个供应商）+ HUB_PLUGINS
+index.mjs                  具名插件导出（每个渠道一个供应商）+ HUB_PLUGINS
 src/aggregate.mjs          供应商工厂：makeHubPlugin(channel)、模块级快照/sweep/迁移
 src/astudio.mjs            讯飞渠道
 src/accio.mjs              Accio（阿里）渠道（Gemini 风格信封 + 工具分片合并）
 src/autoclaw.mjs           AutoClaw 国内+国际渠道（MD5 签名 / 406 白名单 / 桌面端凭据导入 / 钱包批次分档）
 src/lobsterai.mjs          LobsterAI（有道）渠道（信封 + 裸 SSE 对话 / 门户 OAuth 回调）
 src/magicrew.mjs           超级麦吉国内+国际渠道（三段式凭据 / 积分到期分档 / 签到与新手任务）
+src/today-shared.mjs       Today 国内+国际共享实现（Cookie 归一化 / JWT 换取 / 轮询对话）
+src/today.mjs              Today 国内版渠道（todayai.cn，Cookie 粘贴登录）
+src/today-intl.mjs         Today 国际版渠道（today.ai，Cookie 粘贴登录）
 src/magicrew-browser.mjs   超级麦吉 CDP 浏览器登录（复用本机 Edge/Chrome 登录态）
 src/shared.mjs             凭据存取、信封解析、到期分档
 src/dola.mjs               Dola 渠道（按需加载，不随包发布）
