@@ -85,4 +85,13 @@ Raccoon、MiniMax Code、ZCode、Gemini），故这些**不在**本插件内 —
     国际版用 `today-intl`（→ 供应商 `hub-today-intl`）。
   - 上游提供邮箱 OTP 登录（仅国际版）；本仓库统一走**粘贴会话 Cookie**（与本仓 qiniu / 灵犀
     的 `apiAuth` 形态一致），没有起浏览器或 OTP 流程。
+- **能力边界（务必知悉）**：
+  - **不支持工具调用**：渠道通过 `PUT /v1/pricing/model-option` + 单条 `/v1/messages` 承载文本，
+    请求里的 `tools` / `tool_calls` / `role:'tool'` 一律丢弃，目录中每个模型都声明
+    `tool_call: false`（声明 `true` 会让宿主任发工具，而工具永远到不了上游，结果被静默吞掉）。
+  - **请求会出现在你的 Today 主对话里**：发消息用 `channel:'main'`、读回复用
+    `isMainChat=true`，即 agent 的每次请求（含 system prompt、代码、文件内容）都以**你自己的身份**
+    写进你的 Today 主对话，并可能进入 Today 的「记忆」。请勿把不愿留痕的内容发到这条渠道。
+  - **同一账号同一时刻只有一个当前模型**：本插件对同一账号的「切模型 → 发消息 → 收回复」串行化，
+    避免并发请求互相改模型；代价是同账号并发请求需排队。
 - **商标**：Today 及其模型名归其各自权利人所有。本插件只让用户用**自己的账号**访问其已开通的服务。

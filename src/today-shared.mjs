@@ -70,7 +70,7 @@ export function fallbackModelsOf(known = TODAY_KNOWN_MODELS) {
     out[m.id] = {
       name: m.name,
       limit: { context: m.contextWindow, output: m.maxTokens },
-      tool_call: true,
+      tool_call: false,
       options: {},
       headers: {},
       status: 'active',
@@ -235,7 +235,7 @@ export function parseTodayModelsFromPricingStatus(payload, known = TODAY_KNOWN_M
     models[entry?.id ?? shortId] = {
       name,
       ...(entry ? { limit: { context: entry.contextWindow, output: entry.maxTokens } } : {}),
-      tool_call: true,
+      tool_call: false,
       options: {},
       headers: {},
       status: 'active',
@@ -259,7 +259,13 @@ function contentTextOf(message) {
   return ''
 }
 
-/** 把 OpenAI 风格 messages 压成 Today 的 `[系统指令]/[历史对话]/[当前消息]` 结构。 */
+/**
+ * 把 OpenAI 风格 messages 压成 Today 的 `[系统指令]/[历史对话]/[当前消息]` 结构。
+ *
+ * ⚠️ Today 不支持工具调用：请求里的 `tools` / `tool_calls` / `role:'tool'` 一律丢弃，
+ *    只拼文本；因此目录里每个模型都声明 `tool_call: false`（声明 true 会让宿主任发工具，
+ *    而工具永远到不了上游，结果被静默吞掉）。
+ */
 export function buildTodayPrompt(messages) {
   const list = Array.isArray(messages) ? messages : []
   if (list.length === 0) return ''
@@ -322,9 +328,41 @@ class TodayHttpError extends Error {
 const TOKEN_LEAD_MS = 60_000
 /** 进程内 JWT 缓存：`<productId>\n<cookieHash>` → { token, expMs }。 */
 const jwtCache = new Map()
-/** 切模型缓存：`<productId>|<cookieHash>|<optionId>` → 到期毫秒。 */
-const modelOptionCache = new Map()
+/**
+ * 每个账号「当前生效的 model-option」：`<productId>|<cookieHash>` → { optionId, at }。
+ *
+ * ⚠️ 不能按 `…|<optionId>` 记「这个 option 设过」——一个账号同一时刻只有一个当前模型，
+ *    按 optionId 记忆会让 A→B→A 的第三次误判「已设置」而跳过 PUT，账号实际停在 B，
+ *    于是 B 作答、响应 model 却写成 A。at 是 TTL：超过 MODEL_OPTION_TTL_MS 后即使同 id
+ *    也重设一次，兜住外部（用户自己的 Today App）改过模型的漂移。
+ */
+const currentModelOption = new Map()
 const MODEL_OPTION_TTL_MS = 10 * 60 * 1000
+
+/**
+ * 每账号一条串行队列：同一账号的「切模型→发消息→收回复」不得交错。
+ * 一个账号同一时刻只有一个当前模型，两个不同模型的并发请求会互相改对方的模型。
+ */
+const accountQueues = new Map()
+
+/**
+ * 取得某账号的独占锁，返回 `release()`。排在已入队任务之后运行；前一个失败不影响下一个。
+ * @returns {Promise<() => void>}
+ */
+async function acquireAccountLock(key) {
+  const previous = accountQueues.get(key) ?? Promise.resolve()
+  let releaseGate
+  const gate = new Promise((resolve) => { releaseGate = resolve })
+  accountQueues.set(key, gate)
+  try { await previous } catch { /* 前一个任务失败不影响下一个 */ }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    releaseGate()
+    if (accountQueues.get(key) === gate) accountQueues.delete(key)
+  }
+}
 
 function cookieHash(cookie) {
   return createHash('sha256').update(String(cookie)).digest('hex').slice(0, 16)
@@ -424,9 +462,9 @@ export async function todayApi(product, cookie, path, { method = 'GET', body, fe
 
 async function ensureModelOption(product, cookie, optionId, { fetchImpl, signal } = {}) {
   if (optionId === '') return
-  const key = `${product.id}|${cookieHash(cookie)}|${optionId}`
-  const at = modelOptionCache.get(key)
-  if (Number.isFinite(at) && at > Date.now()) return
+  const key = `${product.id}|${cookieHash(cookie)}`
+  const current = currentModelOption.get(key)
+  if (current && current.optionId === optionId && current.at > Date.now()) return
   try {
     await todayApi(product, cookie, '/v1/pricing/model-option', {
       method: 'PUT',
@@ -434,9 +472,10 @@ async function ensureModelOption(product, cookie, optionId, { fetchImpl, signal 
       fetchImpl,
       signal,
     })
-    modelOptionCache.set(key, Date.now() + MODEL_OPTION_TTL_MS)
+    currentModelOption.set(key, { optionId, at: Date.now() + MODEL_OPTION_TTL_MS })
   } catch (error) {
     // 切模型失败不致命（上游可能已默认该模型）；仅记录，不阻断发送。
+    // 不写缓存：下次仍会重试，避免「以为切了其实没切」。
     if (error?.signIn) throw error
   }
 }
@@ -611,11 +650,14 @@ export function makeTodayChannel(product, deps = {}) {
     const prompt = buildTodayPrompt(body?.messages)
     if (prompt === '') return errorResponse(Object.assign(new Error('请求缺少 messages'), { status: 400 }))
 
+    // 同一账号串行：切模型 → 发消息 → 收回复整段独占，避免并发请求互相改模型。
+    const release = await acquireAccountLock(`${product.id}|${cookieHash(cookie)}`)
     let ctx
     try {
       await ensureModelOption(product, cookie, optionIdOf(model), { fetchImpl, signal })
       ctx = await sendMessage(product, cookie, prompt, { fetchImpl, signal })
     } catch (error) {
+      release()
       return errorResponse(error)
     }
 
@@ -628,11 +670,17 @@ export function makeTodayChannel(product, deps = {}) {
           else if (ev.type === 'replace') text = ev.text
         }
       } catch (error) {
+        release()
         return errorResponse(error)
       }
+      release()
       return jsonCompletion(model, text)
     }
-    return sseResponse(toOpenAiChunks(events, model))
+    // 流式：锁要持有到整段回复读完（客户端中途取消 → generator.return → finally 释放）
+    const guarded = (async function* () {
+      try { yield* events } finally { release() }
+    })()
+    return sseResponse(toOpenAiChunks(guarded, model))
   }
 
   return {

@@ -134,6 +134,8 @@ test('parseTodayModelsFromPricingStatus：跳过 disabled、剥 model. 前缀、
   // 未知模型不虚构 limit（假分母比没有更糟）
   assert.equal(models['brand-new-model'].limit, undefined)
   assert.equal(models['brand-new-model'].name, 'brand-new-model')
+  // Today 不支持工具调用：目录必须声明 tool_call=false
+  assert.equal(models['deepseek-v4.1-flash'].tool_call, false)
 })
 
 test('resolveTodayModelEntry / optionIdOf：已知映射、未知透传 model.<bare>', () => {
@@ -322,8 +324,67 @@ test('chat：轮询中途 401 → 401 + 摘号（会话过期）', async () => {
   } finally { stub.restore() }
 })
 
-test('fallbackModelsOf：普通对象、含 limit', () => {
+test('fallbackModelsOf：普通对象、含 limit、tool_call=false', () => {
   const fb = fallbackModelsOf()
   assert.deepEqual(Object.keys(fb).sort(), TODAY_KNOWN_MODELS.map((m) => m.id).sort())
   assert.deepEqual(fb['glm-5.3'].limit, { context: 131_072, output: 8192 })
+  assert.equal(fb['glm-5.3'].tool_call, false)
+})
+
+// ── 切模型：按账号记「当前 optionId」 + 同账号串行 ───────────────────────
+
+test('切模型：A→B→A 第三次仍会重新 PUT（按账号记当前 optionId，计数 3）', async () => {
+  const puts = []
+  const stub = installFetch((url, init) => {
+    if (url.endsWith('/api/token')) return json({ token: 'JWT-ABA', expiresIn: 3600 })
+    if (url.includes('/v1/pricing/model-option')) {
+      puts.push(JSON.parse(init.body).optionId)
+      return json({ ok: true })
+    }
+    if (url.includes('/v1/messages')) return json({ threadId: 't-aba', messageId: 'm' })
+    if (url.includes('/v1/conversations/messages')) {
+      return json({ items: [{ threadId: 't-aba', role: 'assistant', state: 'completed', body: { parts: [{ messageType: 'text', content: { text: 'ok' } }] } }] })
+    }
+    return json({}, 404)
+  })
+  try {
+    const channel = makeTodayChannel(TODAY)
+    const cred = { cookie: 'session_token=aba-cache-eq2' }
+    const send = (model) => channel.chat(cred, { body: { model, stream: false, messages: [{ role: 'user', content: 'x' }] } })
+    await send('glm-5.3')
+    await send('deepseek-v4.1-flash')
+    await send('glm-5.3')
+    assert.deepEqual(puts, ['model.glm-5.3', 'model.deepseek-v4.1-flash', 'model.glm-5.3'])
+    assert.equal(puts.length, 3, 'A→B→A 的第三次必须重新 PUT（旧实现按 optionId 缓存只会 2 次）')
+  } finally { stub.restore() }
+})
+
+test('切模型：同账号并发不同模型串行执行，PUT 与轮询不交错', async () => {
+  const log = []
+  const stub = installFetch((url, init) => {
+    if (url.endsWith('/api/token')) return json({ token: 'JWT-SER', expiresIn: 3600 })
+    if (url.includes('/v1/pricing/model-option')) {
+      log.push('PUT:' + JSON.parse(init.body).optionId)
+      return json({ ok: true })
+    }
+    if (url.includes('/v1/messages')) return json({ threadId: 't-ser', messageId: 'm' })
+    if (url.includes('/v1/conversations/messages')) {
+      log.push('POLL')
+      return json({ items: [{ threadId: 't-ser', role: 'assistant', state: 'completed', body: { parts: [{ messageType: 'text', content: { text: 'ok' } }] } }] })
+    }
+    return json({}, 404)
+  })
+  try {
+    const channel = makeTodayChannel(TODAY)
+    const cred = { cookie: 'session_token=ser-eq1' }
+    const a = channel.chat(cred, { body: { model: 'glm-5.3', stream: false, messages: [{ role: 'user', content: 'A' }] } })
+    const b = channel.chat(cred, { body: { model: 'deepseek-v4.1-flash', stream: false, messages: [{ role: 'user', content: 'B' }] } })
+    await Promise.all([a, b])
+    const firstPut = log.indexOf('PUT:model.glm-5.3')
+    const firstPoll = log.indexOf('POLL')
+    const secondPut = log.indexOf('PUT:model.deepseek-v4.1-flash')
+    assert.ok(firstPut >= 0 && firstPut < firstPoll, 'A 应先 PUT 再轮询')
+    assert.ok(firstPoll < secondPut, 'B 的 PUT 必须排在 A 的轮询之后（串行、无交错）')
+    assert.deepEqual(log.filter((x) => x.startsWith('PUT')).sort(), ['PUT:model.deepseek-v4.1-flash', 'PUT:model.glm-5.3'])
+  } finally { stub.restore() }
 })
