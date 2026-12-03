@@ -173,11 +173,11 @@ test('自注册能力仍在仓库里（tools/），只是不随包发布', { ski
   assert.equal(existsSync(join(ROOT, 'tools', 'self-register.mjs')), true)
   const runner = readFileSync(join(ROOT, 'tools', 'register-local.mjs'), 'utf8')
   assert.match(runner, /magpie-providers-hub/)
-  // 条目只列保留的五条（与社区 registry 不重叠的）
-  for (const id of ['hub-astudio', 'hub-accio', 'hub-lobsterai', 'hub-magicrew', 'hub-magicrew-intl']) {
-    assert.ok(runner.includes(`'${id}'`), `条目该带 ${id}`)
-  }
-  // 已删除的五条渠道不许再出现在条目里
+  // 条目内容不再手抄：id 与摘要都从 registry-entry.mjs 取（单一真源）
+  assert.match(runner, /from '\.\/registry-entry\.mjs'/, '条目必须从 registry-entry.mjs 取 id 与摘要')
+  assert.match(runner, /providers: \[\.\.\.SHIPPED_IDS\]/, 'providers 必须来自 SHIPPED_IDS')
+  assert.match(runner, /summary: \{ en: SUMMARY\.en, zh: SUMMARY\.zh \}/, 'summary 必须来自 SUMMARY')
+  // 已删除的渠道不许再作为字面量出现在条目里
   for (const id of ['hub-officeace', 'hub-minimaxintl']) {
     assert.equal(runner.includes(`'${id}'`), false, `已删渠道 ${id} 不该进条目`)
   }

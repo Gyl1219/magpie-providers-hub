@@ -15,27 +15,20 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { cacheDirOf, registerSelf, _reset } from './self-register.mjs'
+// 条目内容不手抄：id 与摘要都从 registry-entry.mjs 取（那里是唯一真源，
+// 由 `node tools/registry-entry.mjs --check` 与 npm test 的 registry-doc 用例守着）。
+import { SHIPPED_IDS, SUMMARY, shippedIdsFromPackage, assertShippedIds } from './registry-entry.mjs'
 
 const CONFIG_DIR = join(process.env.USERPROFILE ?? process.env.HOME ?? '.', '.config', 'magpie')
 
 export const REGISTRY_ENTRY = {
   package: 'magpie-providers-hub',
   name: 'Providers Hub',
-  // registry 条目只列**默认注册**的五个（与社区已有插件不重叠）。
-  // 重叠的五个（OfficeAce/AutoClaw×2/Loomy/MiniMax 国际版）打进包里但默认不注册，
-  // 设 MAGPIE_HUB_EXTRA_CHANNELS 才启用 —— PR #502 审核的「一个订阅一个入口」。
-  providers: [
-    'hub-astudio',
-    'hub-accio',
-    'hub-lobsterai',
-    'hub-magicrew',
-    'hub-magicrew-intl',
-  ],
+  // 只列**随包发售**的渠道（= package.json files 里那些渠道文件），顺序即展示顺序。
+  // 本机按需的 hub-baizhi 与未接回注册点的 hub-qwenwork-intl 不进条目。
+  providers: [...SHIPPED_IDS],
   community: true,
-  summary: {
-    en: 'Third-party Magpie adapter for dsh-providers-hub (by JetLi): one package, five providers, each a separate channel you can sign in to, meter and switch off on its own — AStudio, Accio, LobsterAI, MagiCrew (CN & Intl). Channels that overlap with existing registry plugins are not shipped. Runs without DSH.',
-    zh: 'dsh-providers-hub（作者 JetLi）的第三方适配：五条供应商（每渠道一条，可各自登录/看额度/单独关闭）——AStudio（讯飞）、Accio（阿里）、LobsterAI（有道）、超级麦吉/MagiCrew（国内+国际）。与社区 registry 已有插件重叠的渠道不随包提供（改装对应社区插件）。不依赖 DSH 运行。',
-  },
+  summary: { en: SUMMARY.en, zh: SUMMARY.zh },
 }
 
 function marketPath() {
@@ -59,6 +52,12 @@ function remove() {
 async function main() {
   const args = process.argv.slice(2)
   if (args.includes('--remove')) return remove()
+  // 写缓存前先对一遍 package.json：条目里写的 id 必须正好等于真正会进包的那些。
+  const problems = assertShippedIds(shippedIdsFromPackage())
+  if (problems.length > 0) {
+    console.error(`条目与 package.json 不一致，拒绝写入：\n- ${problems.join('\n- ')}`)
+    process.exit(1)
+  }
   _reset()
   const r = await registerSelf(REGISTRY_ENTRY, {
     configDir: CONFIG_DIR,

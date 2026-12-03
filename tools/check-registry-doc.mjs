@@ -3,7 +3,7 @@
 //
 // 检查什么：
 //   1. REGISTRY_PR.md 里那段 registry.json 条目能被 JSON.parse；
-//   2. 它的 providers 与 tools/registry-entry.mjs 从 package.json files 实推的 11 条逐项相等；
+//   2. 它的 providers 与 tools/registry-entry.mjs 从 package.json files 实推的 14 条逐项相等；
 //   3. 它的 summary 与 registry-entry.mjs 的 SUMMARY 同文（防止只改了一处）；
 //   4. summary.zh 在 700 字以内、开头是总览句、不以七牛收尾。
 //
@@ -12,6 +12,8 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+// 判据头只在一处定义（registry-entry.mjs 的 ZH_HEAD）：改摘要开头时不用再同步第二个文件。
+import { ZH_HEAD } from './registry-entry.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..')
@@ -29,7 +31,7 @@ function extractEntry(markdown) {
   return { raw, entry: JSON.parse(raw) }
 }
 
-export function checkRegistryDoc(markdown, { shippedIds, summary }) {
+export function checkRegistryDoc(markdown, { shippedIds, summary, zhHead = ZH_HEAD }) {
   const problems = []
   let entry
   try {
@@ -56,8 +58,10 @@ export function checkRegistryDoc(markdown, { shippedIds, summary }) {
   if (en !== summary.en) problems.push('REGISTRY_PR.md 的 summary.en 与 tools/registry-entry.mjs 的 SUMMARY.en 不同文')
   const zhLen = [...zh].length
   if (zhLen > 700) problems.push(`summary.zh ${zhLen} 字，超过 700`)
-  // 总览句头随渠道数走：条数变了这里也要变（与 registry-entry.mjs 的 ZH_HEAD 同源较松）
-  if (![...zh].slice(0, 14).join('').startsWith('十二家供应商一起装')) problems.push('summary.zh 开头不是总览句')
+  // 开头必须是防冒名判据（与 registry-entry.mjs 的 ZH_HEAD 同源，不各写一份）
+  if (![...zh].slice(0, Math.max([...zhHead].length, 14)).join('').startsWith(zhHead)) {
+    problems.push(`summary.zh 开头不是「${zhHead}…」`)
+  }
   if (/七牛[^。]*$/.test(zh)) problems.push('summary.zh 以七牛收尾，卡片截断会像七牛专用插件')
   return problems
 }
