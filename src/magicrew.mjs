@@ -31,6 +31,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { assignExpiryBands, debugLog } from './shared.mjs'
 import { isTrustedLoopbackRequest } from './login-security.mjs'
+import { browserSelectOptions } from './browser-registry.mjs'
 
 const REQUEST_TIMEOUT_MS = 30_000
 /** api_key 只活 2 小时，提前 10 分钟续。 */
@@ -467,9 +468,30 @@ export function makeChannel(site) {
   const CHANNEL_ID = site.id
   const DISPLAY_NAME = site.displayName
 
-  /** 承载页 HTML：一键浏览器登录（推荐）/ 手机号+密码 / 粘贴 JWT。 */
-  function renderLoginPage() {
-    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+  /**
+ * 载体页 HTML：一键浏览器登录（推荐）/ 手机号+密码 / 粘贴 JWT。
+ * 浏览器登录卡片由浏览器登记表渲染（存在的亮、未装的灰、自定义路径可填）。
+ */
+
+/** HTML 转义（进标签体）。 */
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+/** HTML 属性转义（同 esc，够用）。 */
+const escAttr = esc
+
+function renderLoginPage() {
+  const browsers = browserSelectOptions()
+  const browserCards = browsers.length
+    ? browsers.map((b, i) => `
+      <button class="big br" data-path="${escAttr(b.path)}" data-label="${escAttr(b.label)}" style="margin-top:10px">
+        <span class="br-label">${esc(b.label)}</span><span class="br-kind">${b.kind === 'bidi' ? 'Firefox · BiDi' : 'Chromium · CDP'}</span>
+      </button>`).join('')
+    : '<div class="hint">本机没检测到 Chrome / Edge / Brave / Firefox，可点下面「自定义路径」填一个浏览器。</div>'
+  const customCard = `
+  <div class="card custom" style="margin-top:14px">
+    <input id="custom-exe" placeholder="浏览器 exe 路径（如 C:\\Program Files\\Mozilla Firefox\\firefox.exe）">
+    <button id="custom-go" style="background:#64748b">用自定义浏览器登录</button>
+  </div>`
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>登录 ${DISPLAY_NAME}</title>
 <style>
@@ -481,7 +503,10 @@ export function makeChannel(site) {
   input{width:100%;box-sizing:border-box;padding:9px 12px;border:1px solid #ccc;border-radius:8px;font-size:14px}
   button{width:100%;padding:11px;margin-top:16px;border:0;border-radius:8px;background:#0ea5e9;color:#fff;font-size:15px;cursor:pointer}
   button:disabled{opacity:.5;cursor:default}
-  .big{padding:14px;font-size:16px;background:#16a34a}
+  .big{padding:14px;font-size:16px;background:#16a34a;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+  .br{grid-column:1/-1}
+  .br-label{font-size:15px}
+  .br-kind{font-size:11px;opacity:.85}
   .err{color:#e11d48;font-size:13px;margin-top:12px;min-height:18px}
   .ok{color:#16a34a;font-size:13px;margin-top:12px}
   .hint{color:#888;font-size:12px;margin-top:8px;line-height:1.6}
@@ -492,9 +517,11 @@ export function makeChannel(site) {
 <h1>登录 ${DISPLAY_NAME}</h1>
 <div class="sub">${site.web}</div>
 
-<button id="browser" class="big">① 一键浏览器登录（推荐）</button>
-<div class="hint">点它 → 弹出浏览器窗口 → 在里面用微信 / 手机号 / 邮箱 / 飞书 登录 → 登录完成自动接上，无需回来点任何按钮。<br>选 <b>Google</b> 登录时：请点第二个按钮，而不是在弹出的窗口里点你的 Google 账号 —— 插件自己那个窗口里的 Google 会被 Google 拒（「此浏览器或应用可能不安全」）。
+<div class="grid" role="group" aria-label="选择登录浏览器">
+  ${browserCards}
 </div>
+${customCard}
+<div class="hint">选一个浏览器 → 弹出窗口 → 在里面用微信 / 手机号 / 邮箱 / 飞书登录 → 自动接上，无需回来点任何按钮。Firefox 走 WebDriver BiDi 通路，Chrome / Edge / Brave 走 CDP。<br>选 <b>Google</b> 登录时：请点下面第二个按钮，而不是在弹出的窗口里点你的 Google 账号 —— 插件自己那个窗口里的 Google 会被 Google 拒（「此浏览器或应用可能不安全」）。</div>
 <button id="google-handoff">①′ 用我日常的浏览器走 Google 登录</button>
 <div class="hint">用你正在用的浏览器完成 Google 登录 → 登录完成回到这个页面的浏览器会自动接上。两只窗口就是同一张登录页，不要关第二个窗口。</div>
 <div class="err" id="err"></div>
@@ -526,16 +553,21 @@ async function post(path, body) {
   const r = await fetch(path, { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body || {}) })
   return r.json()
 }
-$('browser').addEventListener('click', async () => {
-  $('browser').disabled = true
+// 卡片点击 → 用选中的浏览器登录
+document.querySelectorAll('button.br').forEach((btn) => {
+  btn.addEventListener('click', () => browserLogin(btn.dataset.path, btn))
+})
+$('custom-go').addEventListener('click', () => browserLogin($('custom-exe').value.trim(), $('custom-go')))
+async function browserLogin(exePath, btn) {
+  btn.disabled = true
   $('google-handoff').disabled = false
-  err('已弹出浏览器，请在里面完成登录…（登录成功后这里会自动跳转）')
+  err('正在拉起浏览器…（登录成功后这里会自动跳转）')
   try {
-    const r = await post('/api/browser-login')
+    const r = await post('/api/browser-login', { exePath })
     if (!r.ok) throw new Error(r.message || '浏览器登录失败')
     okScreen()
-  } catch (e) { err(e.message); $('browser').disabled = false }
-})
+  } catch (e) { err(e.message); btn.disabled = false }
+}
 $('google-handoff').addEventListener('click', async () => {
   $('google-handoff').disabled = true
   err('已切到你日常的浏览器窗口完成 Google 登录…（两只窗口就是同一张登录页）')
@@ -663,12 +695,15 @@ $('go-jwt').addEventListener('click', async () => {
           return
         }
         if (pathname === '/api/browser-login') {
-          // 一键浏览器登录：拉起 Chrome → 等 localStorage 里的 jwt+org → 关窗 → 签发 key
-          const { launchLoginBrowser, waitForCreds, closeSession } = await import('./magicrew-browser.mjs')
+          // 一键浏览器登录：拉起选中的浏览器 → 等 localStorage 里的 jwt+org → 关窗 → 签发 key
+          // ⚠ exePath 来自载体页选择器；chromium 走 CDP，Firefox 走 BiDi（分派在 launchBrowser）
+          const { launchBrowser, waitForCreds, closeSession } = await import('./magicrew-browser.mjs')
+          const body = await new Response(req).json().catch(() => ({}))
+          const exePath = typeof body.exePath === 'string' ? body.exePath.trim() : ''
           let session
           try {
             // 直接开到登录页（/login 实测 200），省得用户再找入口
-            session = await launchLoginBrowser(`${site.web}/login`)
+            session = await launchBrowser(exePath || undefined, `${site.web}/login`)
             activeBrowserSession = session
             // 页面可能落在任意子域，用根域匹配 target（letsmagic.cn / magicrew.ai）
             const hostFragment = new URL(site.web).hostname.replace(/^www\./, '')

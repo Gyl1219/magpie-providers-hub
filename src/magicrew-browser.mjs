@@ -48,6 +48,7 @@ import { existsSync, readFileSync, mkdirSync, readdirSync, rmSync, statSync, unl
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { listBrowserOptions, resolveBrowser } from './browser-registry.mjs'
 
 /**
  * 一次性 Chromium profile 的落点。
@@ -120,37 +121,38 @@ export function isDefaultProfileBound(session) {
   return Boolean(session?.defaultProfileBound)
 }
 
-/** 找本机 Chromium 内核浏览器。 */
+/** 找本机 Chromium 内核浏览器（兼容旧调用）。 */
 export function findBrowser() {
-  const plat = process.platform
-  const candidates =
-    plat === 'win32'
-      ? [
-          join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
-          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-          'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-          'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-          'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
-        ]
-      : plat === 'darwin'
-        ? [
-            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-            '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-            '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-            '/Applications/Chromium.app/Contents/MacOS/Chromium',
-          ]
-        : [
-            '/usr/bin/google-chrome',
-            '/usr/bin/chromium',
-            '/usr/bin/chromium-browser',
-            '/usr/bin/microsoft-edge',
-            '/snap/bin/chromium',
-          ]
-  for (const p of candidates) {
-    try { if (p && existsSync(p)) return p } catch { /* ignore */ }
+  const options = listBrowserOptions()
+  return options.find((o) => o.kind === 'chromium')?.path ?? null
+}
+
+/**
+ * 登录：拉起浏览器打开登录页。按浏览器系分派：
+ *   chromium → CDP 通路（本文件 launchLoginBrowser，逻辑原样不动）
+ *   bidi     → Firefox 通路（magicrew-bidi.mjs，WebDriver BiDi）
+ *
+ * ⚠ 显式传的 exePath 若不存在 → 直接报错，**不静默回退**到别的浏览器
+ *   （用户点了 Chrome 却开了 Edge，比报错更让人困惑）。
+ *
+ * @param {string} [exePath]  用户选定的浏览器路径（载体页选择器传进来；空 = 登记表第一个）
+ * @param {string} [url]      要打开的登录页 URL
+ */
+export async function launchBrowser(exePath, url) {
+  const browser = resolveBrowser(exePath)
+  if (!browser) {
+    throw new Error(
+      exePath
+        ? `指定的浏览器不存在：${exePath}`
+        : '本机没找到浏览器（需要 Chrome / Edge / Brave / Chromium / Firefox 之一）',
+    )
   }
-  return null
+  // Firefox 走 BiDi 通路（FF 161 起 CDP 已删除）
+  if (browser.kind === 'bidi') {
+    const { launchFirefoxBrowser } = await import('./magicrew-bidi.mjs')
+    return launchFirefoxBrowser(url, browser.path)
+  }
+  return launchLoginBrowser(url, browser.path)
 }
 
 /** 一次性 profile 目录（插件自己的名字，便于 sweep 识别）。 */
@@ -269,10 +271,12 @@ const READ_CREDS = `(() => {
  * ⚠️ Windows 上还需 `--no-startup-window` 之外的最小参数集：传 `url` 作为
  *    首个参数即可；不用 `--app`（会隐藏地址栏，登录页跳转不方便）。
  *
+ * @param {string} url       要打开的登录页
+ * @param {string} [exePath] 指定用哪个 Chromium 系浏览器（载体页选择器传进来；不传 = findBrowser()）
  * @returns {Promise<{port:number, dir:string, child:import('node:child_process').ChildProcess}>}
  */
-export async function launchLoginBrowser(url) {
-  const exe = findBrowser()
+export async function launchLoginBrowser(url, exePath) {
+  const exe = exePath || findBrowser()
   if (!exe) throw new Error('本机没找到 Chrome / Edge / Brave / Chromium（浏览器登录需要其中之一）')
   sweepProfiles()
   const dir = newProfileDir()
@@ -314,15 +318,21 @@ export async function launchLoginBrowser(url) {
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 150 }) } catch { /* ignore */ }
     throw new Error('浏览器起来了但 8 秒内没写出调试端口（可能被安全软件拦了远程调试）')
   }
-  return { port, dir, child }
+  return { kind: 'cdp', port, dir, child }
 }
 
 /**
  * 轮询读凭据，直到拿到（且与 baseline 不同）或超时。
- * @param {{port:number}} session
+ * 按 session 种类分派：CDP（本文件）或 Firefox BiDi（magicrew-bidi.mjs）。
+ * @param {{kind?:string, port?:number}} session
  * @param {string} hostFragment  登录页 URL 里应包含的片段（用于挑 target）
  */
-export async function waitForCreds(session, hostFragment, { timeout = 300_000, interval = 1500, baseline = null } = {}) {
+export async function waitForCreds(session, hostFragment, opts = {}) {
+  if (session?.kind === 'bidi') {
+    const { waitForCreds: bidiWait } = await import('./magicrew-bidi.mjs')
+    return bidiWait(session, hostFragment, opts)
+  }
+  const { timeout = 300_000, interval = 1500, baseline = null } = opts
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
     try {
@@ -346,6 +356,10 @@ export async function waitForCreds(session, hostFragment, { timeout = 300_000, i
 export async function closeSession(session) {
   if (!session) return
   if (session.defaultProfileBound) return
+  if (session.kind === 'bidi') {
+    const { closeSession: bidiClose } = await import('./magicrew-bidi.mjs')
+    return bidiClose(session)
+  }
   try {
     const r = await fetch(`http://127.0.0.1:${session.port}/json/version`, { signal: AbortSignal.timeout(3000) })
     const v = await r.json()
