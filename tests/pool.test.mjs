@@ -6,8 +6,8 @@
 // ⚠️ 状态隔离：**每个用例**独立 HOME + 全新聚合层模块实例（URL 加查询串绕过
 //    ESM 缓存）—— `memoryCredentials` / `renewInFlight` 都是模块级的，
 //    不换实例会跨用例泄漏。
-// ⚠️ v0.5.0 起被测渠道只能用保留的五条（astudio / accio / lobsterai /
-//    magicrew / magicrew-intl）；officeace / minimaxintl 等已从包里删除。
+// ⚠️ 被测渠道只用**确定随包**的那几条（astudio / accio / lobsterai / magicrew /
+//    magicrew-intl 等）；officeace / minimaxintl 在 v0.5.0 已从包里删除且没回来。
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'

@@ -3,9 +3,9 @@
 // 只测「错了会静默出错」的地方：供应商 id 映射、模型分派、未登录回落、登录入口。
 // 不测「能 import」这类没有诊断价值的断言。
 //
-// ⚠️ v0.5.0 起只有五条渠道（officeace / autoclaw / loomy / minimaxintl 已删），
-//    本文件统一拿 **astudio** 当被测渠道（它字段齐全：beginLogin/refresh/expired/
-//    catalog/chat/usage/checkin），别再引用已删的渠道文件。
+// ⚠️ 本文件统一拿 **astudio** 当被测渠道（它字段齐全：beginLogin/refresh/expired/
+//    catalog/chat/usage/checkin），别再引用已删的渠道文件（officeace / minimaxintl
+//    在 v0.5.0 被删且没回来）。渠道条数以 tools/registry-entry.mjs 的 SHIPPED_IDS 为准。
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'

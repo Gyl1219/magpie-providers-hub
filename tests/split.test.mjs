@@ -1,4 +1,4 @@
-﻿// 多供应商拆分（v0.4.0）的行为契约。
+// 多供应商拆分（v0.4.0）的行为契约。
 //
 // 覆盖三件「错了会静默出错」的事：
 //   1. 十个渠道 ↔ 十个供应商 id ↔ 十条 magpie 卡片，一一对应且 id 稳定唯一；
@@ -45,10 +45,10 @@ const readSnapshot = () => {
   }
 }
 
-test('渠道 ↔ 供应商 id ↔ 插件导出，一一对应（七条必备 + 本机按需）', async () => {
-  // ⚠️ v0.5.0 起只有五条：与社区 registry 现有插件重叠的五条已从包里删除
-  //    （PR #502 审核意见：一个订阅两个入口 + 它们带着与本插件无关的敏感能力）。
-  //    v0.5.9 追加第六、第七条：灵犀、豆包工作。
+test('渠道 ↔ 供应商 id ↔ 插件导出，一一对应（必备渠道 + 本机按需）', async () => {
+  // 必备渠道只列「不能掉」的那几条；总条数以 tools/registry-entry.mjs 的 SHIPPED_IDS 为准，
+  // tests/registry-doc.test.mjs 负责核它与 package.json 的 files 一致。
+  // （v0.5.0 曾只留五条；灵犀、豆包工作等按需渠道随环境出现。）
   assert.ok(REGISTERED_CHANNELS.length >= 7, '至少七条：' + REGISTERED_CHANNELS.length)
   for (const id of ['astudio', 'accio', 'lobsterai', 'magicrew', 'magicrew-intl', 'autoclaw', 'autoclaw-cn']) {
     assert.ok(REGISTERED_CHANNELS.some((c) => c.id === id), '必备渠道缺 ' + id)

@@ -36,7 +36,8 @@ function fakeHome(plugins) {
 const ENTRY = {
   package: 'magpie-providers-hub',
   name: 'Providers Hub',
-  // v0.7.x：五条核心 + AutoClaw×2；按需渠道（灵犀/豆包工作/Dola/七牛）随环境出现
+  // 这里只关心「条目怎么写进缓存」，故意给一小段 id 列表（不是随包全量）；
+  // 真实清单由 tools/register-local.mjs 从 SHIPPED_IDS 生成，不在本文件断言。
   providers: ['hub-astudio', 'hub-accio', 'hub-lobsterai', 'hub-magicrew', 'hub-magicrew-intl'],
   community: true,
   summary: { en: 'en', zh: 'zh' },
