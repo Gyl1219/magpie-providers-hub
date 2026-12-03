@@ -342,26 +342,88 @@ const MODEL_OPTION_TTL_MS = 10 * 60 * 1000
 /**
  * 每账号一条串行队列：同一账号的「切模型→发消息→收回复」不得交错。
  * 一个账号同一时刻只有一个当前模型，两个不同模型的并发请求会互相改对方的模型。
+ *
+ * state = { locked: boolean, waiters: Array<entry> }，entry = { grant() }。
  */
 const accountQueues = new Map()
 
+function accountState(key) {
+  let state = accountQueues.get(key)
+  if (state === undefined) {
+    state = { locked: false, waiters: [] }
+    accountQueues.set(key, state)
+  }
+  return state
+}
+
+function dropAccountStateIfIdle(key, state) {
+  if (!state.locked && state.waiters.length === 0 && accountQueues.get(key) === state) {
+    accountQueues.delete(key)
+  }
+}
+
 /**
- * 取得某账号的独占锁，返回 `release()`。排在已入队任务之后运行；前一个失败不影响下一个。
+ * 取某账号的独占锁，返回幂等 `release()`。
+ *
+ * 保证释放的路径（除显式 release 外）：
+ *   - 流式：sseResponse 的 cancel / 正常关闭 / 出错三处兜底；
+ *   - 非流式：分支内显式 release；
+ *   - **持锁超过 maxHoldMs 自动释放** —— 兜住「流根本没启动」「Response 被直接丢弃」
+ *     这类没有任何回调可挂的情况（否则同账号后续请求会永久卡住）。
+ *
+ * 排队等锁期间 signal 中止 → 退出队列并按 AbortError 拒绝，绝不让取消后的排队继续
+ * 占锁或永久等待。
+ *
+ * @param {string} key
+ * @param {{ signal?: AbortSignal, maxHoldMs?: number }} [opts]
  * @returns {Promise<() => void>}
  */
-async function acquireAccountLock(key) {
-  const previous = accountQueues.get(key) ?? Promise.resolve()
-  let releaseGate
-  const gate = new Promise((resolve) => { releaseGate = resolve })
-  accountQueues.set(key, gate)
-  try { await previous } catch { /* 前一个任务失败不影响下一个 */ }
-  let released = false
-  return () => {
-    if (released) return
-    released = true
-    releaseGate()
-    if (accountQueues.get(key) === gate) accountQueues.delete(key)
+function acquireAccountLock(key, { signal, maxHoldMs = 0 } = {}) {
+  const state = accountState(key)
+  if (signal?.aborted) return Promise.reject(abortError())
+
+  const makeRelease = () => {
+    let released = false
+    let holdTimer
+    function release() {
+      if (released) return
+      released = true
+      if (holdTimer !== undefined) clearTimeout(holdTimer)
+      state.locked = false
+      const next = state.waiters.shift()
+      if (next !== undefined) next.grant()
+      else dropAccountStateIfIdle(key, state)
+    }
+    if (maxHoldMs > 0) {
+      holdTimer = setTimeout(release, maxHoldMs)
+      holdTimer.unref?.()
+    }
+    return release
   }
+
+  const grantFn = () => {
+    state.locked = true
+    return makeRelease()
+  }
+
+  if (!state.locked) return Promise.resolve(grantFn())
+
+  return new Promise((resolve, reject) => {
+    const entry = {
+      grant() {
+        if (signal) signal.removeEventListener('abort', onAbort)
+        resolve(grantFn())
+      },
+    }
+    function onAbort() {
+      const i = state.waiters.indexOf(entry)
+      if (i >= 0) state.waiters.splice(i, 1)
+      dropAccountStateIfIdle(key, state)
+      reject(abortError())
+    }
+    if (signal) signal.addEventListener('abort', onAbort, { once: true })
+    state.waiters.push(entry)
+  })
 }
 
 function cookieHash(cookie) {
@@ -465,19 +527,16 @@ async function ensureModelOption(product, cookie, optionId, { fetchImpl, signal 
   const key = `${product.id}|${cookieHash(cookie)}`
   const current = currentModelOption.get(key)
   if (current && current.optionId === optionId && current.at > Date.now()) return
-  try {
-    await todayApi(product, cookie, '/v1/pricing/model-option', {
-      method: 'PUT',
-      body: { optionId },
-      fetchImpl,
-      signal,
-    })
-    currentModelOption.set(key, { optionId, at: Date.now() + MODEL_OPTION_TTL_MS })
-  } catch (error) {
-    // 切模型失败不致命（上游可能已默认该模型）；仅记录，不阻断发送。
-    // 不写缓存：下次仍会重试，避免「以为切了其实没切」。
-    if (error?.signIn) throw error
-  }
+  // ⚠️ 切模型失败必须**失败**，不能吞掉后继续发消息：否则账号停在旧模型，
+  //    回复其实由旧模型（或 server default）作答，响应 model 却写成请求的模型。
+  //    这里不 try/catch —— 让 todayApi 的错误（含 signIn / HTTP 状态）直接上抛。
+  await todayApi(product, cookie, '/v1/pricing/model-option', {
+    method: 'PUT',
+    body: { optionId },
+    fetchImpl,
+    signal,
+  })
+  currentModelOption.set(key, { optionId, at: Date.now() + MODEL_OPTION_TTL_MS })
 }
 
 async function sendMessage(product, cookie, content, { fetchImpl, signal } = {}) {
@@ -584,20 +643,30 @@ function jsonCompletion(model, content) {
   }), { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' } })
 }
 
-function sseResponse(generator) {
+function sseResponse(generator, onDone) {
   const encoder = new TextEncoder()
   const iterator = generator[Symbol.asyncIterator]()
+  let finished = false
+  const finish = () => {
+    if (finished) return
+    finished = true
+    try { onDone?.() } catch { /* release 必须幂等且不抛 */ }
+  }
   const stream = new ReadableStream({
     async pull(controller) {
       try {
         const { value, done } = await iterator.next()
-        if (done) controller.close()
+        if (done) { finish(); controller.close() }
         else controller.enqueue(encoder.encode(value))
       } catch (error) {
+        finish()
         controller.error(error)
       }
     },
-    async cancel() { await iterator.return?.().catch(() => {}) },
+    async cancel() {
+      try { await iterator.return?.() } catch { /* 已结束/已取消 → 忽略 */ }
+      finish()
+    },
   })
   return new Response(stream, {
     status: 200,
@@ -629,6 +698,9 @@ async function* toOpenAiChunks(events, model) {
  */
 export function makeTodayChannel(product, deps = {}) {
   const fetchImpl = deps.fetchImpl
+  // 持锁硬上限：默认复用 product.fetchTimeoutMs 再加一点余量，兜住「流未启动 / Response
+  // 被丢弃」时没人释放的情况。单测可用 deps.lockHoldMs 调小以便快速验证。
+  const lockHoldMs = Number.isFinite(deps.lockHoldMs) ? deps.lockHoldMs : product.fetchTimeoutMs + 60_000
   const fallbackModels = fallbackModelsOf()
 
   async function catalog(credential) {
@@ -651,7 +723,13 @@ export function makeTodayChannel(product, deps = {}) {
     if (prompt === '') return errorResponse(Object.assign(new Error('请求缺少 messages'), { status: 400 }))
 
     // 同一账号串行：切模型 → 发消息 → 收回复整段独占，避免并发请求互相改模型。
-    const release = await acquireAccountLock(`${product.id}|${cookieHash(cookie)}`)
+    // 排队等锁尊重 signal：取消后立即退出队列，不占锁、不永久等待。
+    let release
+    try {
+      release = await acquireAccountLock(`${product.id}|${cookieHash(cookie)}`, { signal, maxHoldMs: lockHoldMs })
+    } catch (error) {
+      return errorResponse(error)
+    }
     let ctx
     try {
       await ensureModelOption(product, cookie, optionIdOf(model), { fetchImpl, signal })
@@ -676,11 +754,10 @@ export function makeTodayChannel(product, deps = {}) {
       release()
       return jsonCompletion(model, text)
     }
-    // 流式：锁要持有到整段回复读完（客户端中途取消 → generator.return → finally 释放）
-    const guarded = (async function* () {
-      try { yield* events } finally { release() }
-    })()
-    return sseResponse(toOpenAiChunks(guarded, model))
+    // 流式：锁持有到整段回复读完。release 交给 sseResponse —— 正常关闭 / 出错 / 客户端
+    // 取消（含「读 body 前取消」「读一块后取消」）三处都兜底；真正的「Response 被直接
+    // 丢弃、无人回调」由 acquireAccountLock 的 maxHoldMs 硬上限释放。
+    return sseResponse(toOpenAiChunks(events, model), release)
   }
 
   return {

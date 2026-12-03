@@ -1,4 +1,4 @@
-// 腾讯 Marvis —— 公开渠道（随包发布，id `marvis`）
+// 腾讯 Marvis —— 公开渠道（本机按需，暂不随包，id `marvis`）
 //
 // 协议来源：gitee.com/iJetLi/deepseek-harness-codearts（公开仓库）的
 //    src/marvis.ts + marvis-product.ts + marvis-auth.ts + marvis-adapter.ts。
@@ -21,14 +21,15 @@
 
 import { createHash, randomUUID, randomBytes } from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir, hostname, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:net'
 
 /** 卡片上的供应商名：必须 `<中文> <English>` */
 // 名称沿用移植来源 deepseek-harness-codearts 的 marvis-product.ts（「腾讯 Marvis」）。
-// 本文件是**公开渠道**，随包发布；私有那条在 marvis-private.mjs（不进包）。
+// 本文件是**公开渠道**，待新域名与 OAuth app id 审核后单独 PR；当前不进 npm 包。
+// 私有那条在 marvis-private.mjs（不进包）。
 const DISPLAY_NAME = '腾讯 Marvis'
 
 /** 业务接口基址（/v3/*：用户信息、钱包） */
@@ -812,14 +813,13 @@ async function walletWindows(credential) {
   return windows
 }
 
-// ══ 登录：QQ / 微信 OAuth + 从本机 Marvis 导入 ════════════════════════════
+// ══ 登录：QQ / 微信 OAuth ═══════════════════════════════════════════════
 //
-// 压平自参考实现的 hooks/methods.mjs + marvis/{login,browser,desktop,device,expiry,profile}.mjs。
-// 三条登录路 + 粘贴入口（apiAuth）兜底，与参考 methods() 的形态一致：
+// 压平自参考实现的 hooks/methods.mjs + marvis/{login,browser,device,expiry,profile}.mjs。
+// 两条登录路，与参考 methods() 的形态一致：
 //   · QQ / 微信：起**隔离浏览器**（一次性 profile、Marvis Electron UA、抹 navigator.webdriver），
 //     CDP `Fetch.requestPaused` 在**请求阶段**拦下回调（请求不出网，code 保持未消费），
 //     再由 Node 带**本次登录专属的虚拟 guid** 把 code 换唯一那一次。
-//   · 从本机 Marvis 导入：读客户端进程内存里的登录态（只读，不写、不注入、不 hook）。
 //
 // ⚠ 契约（hub）：beginLogin(openBrowser, { arg }) 必须**立刻**返回
 //   `{ url, opened: true, instructions, result }` —— 在这里 await 用户登录会与
@@ -827,8 +827,7 @@ async function walletWindows(credential) {
 //   findBrowser 的 1.4 秒注册表扫描都不挡 authorize 返回），aggregate 挂 toast 链
 //   + callback 各自 await 它。
 //
-// ⚠ `opened: true` 让宿主**不要**再开系统默认浏览器；`url: ""`（本机导入）时
-//   更不能让宿主去开 —— 参考实现实测给 about:blank 会弹「没有可打开此链接的应用」。
+// ⚠ `opened: true` 让宿主**不要**再开系统默认浏览器。
 //
 // ⚠⚠ `-109 RC_PARAMS_INVALID` 的根因（已修）：`marvis_oauth` 是**参数检查**失败，
 //   最常见的是**缺设备 guid**。实测：缺 guid → 恒定 -109；带 `Ual-Access-Guid`
@@ -858,7 +857,7 @@ const CALLBACK_PATH = 'marvis_client_login/marvis_oauth'
 /** `-109` 的可执行提示：参数检查没通过，最常见是缺 guid */
 const PARAM_HINT =
   '  [提示] 服务端参数检查未通过（最常见是缺设备 guid）。这不是 code 过期，' +
-  '请把这条提示反馈给插件作者；也可以改用「从本机 Marvis 导入」——装了客户端并在里面登录过就能一键导入。'
+  '请把这条提示反馈给插件作者。'
 /** 拦截没生效（浏览器自己把回调请求发了出去）时的追加提示 */
 const NOT_INTERCEPTED_HINT =
   '（本次未能在请求发出前拦下回调，code 很可能已被浏览器消费 —— 换个 Chromium 内核浏览器再试）'
@@ -873,7 +872,7 @@ const NOT_INTERCEPTED_HINT =
 
 /** 上游一个都不给时的兜底：30 天 */
 const DEFAULT_TTL_MS = 30 * 24 * 60 * 60_000
-/** 微信侧 `expires_in` 只有 2 小时（实测 7200）；导入型登录态拿不到真实值时按它兜底 */
+/** 微信侧 `expires_in` 只有 2 小时（实测 7200）；拿不到真实值时按它兜底 */
 const WX_TTL_MS = 2 * 60 * 60_000
 
 /** 把上游返回的登录态算成**绝对毫秒时间戳**：绝对 → 相对 → 兜底 TTL */
@@ -1534,7 +1533,7 @@ async function openIsolatedLogin({
     if (!pageWs) {
       throw new Error(
         '受控浏览器没有打开调试端口（可能是浏览器吞掉了 --remote-debugging-port，或安全软件拦截）。' +
-          '请换一个 Chromium 内核浏览器，或改用「从本机 Marvis 导入」。',
+          '请换一个 Chromium 内核浏览器。',
       )
     }
 
@@ -1706,7 +1705,7 @@ async function openIsolatedLogin({
       throw new Error(
         `等了 ${Math.round(timeoutMs / 1000)} 秒还没完成扫码授权。` +
           (fetchArmed ? '' : '（提示：这个浏览器不接受 CDP 请求拦截，换一个 Chromium 内核浏览器再试）') +
-          '可以重新点一次登录，或改用「从本机 Marvis 导入」。',
+          '可以重新点一次登录。',
       )
     } finally {
       ws.removeEventListener('message', onMessage)
@@ -1721,234 +1720,6 @@ async function openIsolatedLogin({
   } finally {
     cleanup()
   }
-}
-
-// ── 从本机 Marvis 导入（desktop.mjs 压平）──────────────────────────────────
-//
-// token 落盘是 AES-256-CBC + 运行期派生密钥（攻不出来），但客户端跑着时明文在
-// 进程内存里 —— 直接读。
-// ⚠ 只读，不写、不注入、不 hook；只在 Windows；不需要管理员权限（同用户进程即可）。
-// ⚠⚠ 四个踩过的坑：① C# 不能经 `powershell -Command <长脚本>` 传（引号被吃），
-//   落临时 .cs + .ps1 走 `-File`；② `Add-Type -Path` 不能再给 `-Language`
-//   （AmbiguousParameterSet）；③ .ps1 全 ASCII（PS 5.1 按 ANSI 读，中文会乱码带崩语法）；
-//   ④ 输出走 base64（内存字节直接 Write-Output 会被编码/换行搞坏）。
-
-/** 探查本机是否有 Marvis 客户端在跑 */
-async function desktopAvailable() {
-  try {
-    return findMarvisPids().length > 0
-  } catch {
-    return false
-  }
-}
-
-/**
- * 列出可能持有登录态的进程 PID。
- * ⚠ 两个进程都要扫：`Marvis.exe`（Electron 主进程，持 Chromium cookie）与
- *   `MarvisAgent.exe`（Python agent，持 Ual-Access-Access-Token 头）。
- *   实测 Marvis.exe 有 3 个实例，cookie 只在其中一个里 —— 只扫一个会漏。
- */
-function findMarvisPids() {
-  const pids = []
-  for (const name of ['Marvis.exe', 'MarvisAgent.exe']) {
-    try {
-      const out = execFileSync('tasklist', ['/FI', `IMAGENAME eq ${name}`, '/FO', 'CSV', '/NH'], {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 10_000,
-      })
-      for (const m of out.matchAll(/"[^"]+","(\d+)"/g)) pids.push(Number(m[1]))
-    } catch {
-      /* 没装 / 没跑 */
-    }
-  }
-  return pids
-}
-
-/** C# 扫描器 —— 独立 .cs 由 Add-Type -Path 编译。**全 ASCII**（坑③） */
-const MEM_SCAN_CS = `
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-
-public class MarvisMemScan
-{
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern IntPtr OpenProcess(int access, bool inherit, int pid);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern bool ReadProcessMemory(IntPtr h, IntPtr addr, byte[] buf, int size, out IntPtr read);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern int VirtualQueryEx(IntPtr h, IntPtr addr, ref MBI mbi, int size);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern bool CloseHandle(IntPtr h);
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct MBI
-    {
-        public IntPtr BaseAddress;
-        public IntPtr AllocationBase;
-        public uint AllocationProtect;
-        public uint Pad1;
-        public IntPtr RegionSize;
-        public uint State;
-        public uint Protect;
-        public uint Type;
-        public uint Pad2;
-    }
-
-    private static bool Readable(uint p)
-    {
-        switch (p)
-        {
-            case 0x02: case 0x04: case 0x06: case 0x08:
-            case 0x20: case 0x40: case 0x80:
-            case 0x42: case 0x44: case 0x60: case 0x62: case 0x64:
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    // Scan committed readable regions for needle, append every hit region.
-    public static string Scan(int pid, string needle)
-    {
-        IntPtr h = OpenProcess(0x0410, false, pid);
-        if (h == IntPtr.Zero) return string.Empty;
-
-        StringBuilder sb = new StringBuilder();
-        long addr = 0;
-        MBI mbi = new MBI();
-        const long MAX_REGION = 64L * 1024 * 1024;
-
-        while (VirtualQueryEx(h, new IntPtr(addr), ref mbi, Marshal.SizeOf(typeof(MBI))) != 0)
-        {
-            long size = (long)mbi.RegionSize;
-            if (mbi.State == 0x1000 && size > 0 && size < MAX_REGION && Readable(mbi.Protect))
-            {
-                byte[] buf = new byte[size];
-                IntPtr read;
-                if (ReadProcessMemory(h, new IntPtr(addr), buf, (int)size, out read))
-                {
-                    string s = Encoding.UTF8.GetString(buf, 0, (int)read);
-                    if (s.IndexOf(needle, StringComparison.Ordinal) >= 0) sb.Append(s);
-                }
-            }
-            addr += size;
-            if (addr > 0x7FFFFFFFFFFFL) break;
-        }
-        CloseHandle(h);
-        return sb.ToString();
-    }
-}
-`
-
-/** run.ps1 的内容 —— **全 ASCII**（坑③） */
-function memScanPs1(pid) {
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    // -Path implies the language from the extension; do NOT also pass -Language
-    // (different parameter sets -> AmbiguousParameterSet).  (坑②)
-    "Add-Type -Path (Join-Path $PSScriptRoot 'Scan.cs')",
-    `$text = [MarvisMemScan]::Scan(${pid}, 'accesstoken=')`,
-    `if ([string]::IsNullOrEmpty($text)) { $text = [MarvisMemScan]::Scan(${pid}, 'accessToken') }`,
-    '$b = [System.Text.Encoding]::UTF8.GetBytes($text)',
-    '[Console]::Out.Write([Convert]::ToBase64String($b))',
-    '',
-  ].join('\r\n')
-}
-
-/**
- * 从进程内存里读出登录态。
- * 内存里有两处：① cookie 形态 `openid=…; accesstoken=…; …`（字段最全）；
- * ② 结构化 `"openid":"…","accessToken":"…"`。优先 ①。
- */
-async function importFromDesktop() {
-  if (process.platform !== 'win32') {
-    throw new Error('「从本机导入」只支持 Windows。请改用 QQ / 微信 登录。')
-  }
-  const pids = findMarvisPids()
-  if (!pids.length) {
-    throw new Error('没找到运行中的 Marvis 客户端。请先打开 Marvis 并登录，或改用 QQ / 微信 登录。')
-  }
-
-  const dir = mkdtempSync(join(tmpdir(), 'magpie-marvis-scan-'))
-  try {
-    writeFileSync(join(dir, 'Scan.cs'), MEM_SCAN_CS, 'utf8')
-
-    let lastErr = ''
-    for (const pid of pids) {
-      writeFileSync(join(dir, 'run.ps1'), memScanPs1(pid), 'utf8')
-      let b64 = ''
-      try {
-        b64 = execFileSync(
-          'powershell',
-          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(dir, 'run.ps1')],
-          { encoding: 'utf8', windowsHide: true, timeout: 180_000, maxBuffer: 128 * 1024 * 1024 },
-        ).trim()
-      } catch (err) {
-        lastErr = String(err?.stderr ?? '').trim() || String(err?.message ?? err)
-        continue
-      }
-      const text = b64 ? Buffer.from(b64, 'base64').toString('utf8') : ''
-      const acct = parseLoginState(text)
-      if (acct) return acct
-    }
-
-    throw new Error(
-      '读到了 Marvis 进程，但里面没有登录态。请在 Marvis 客户端里登录一次再试，或改用 QQ / 微信 登录。' +
-        (lastErr ? `（最后一次错误：${lastErr.slice(0, 200)}）` : ''),
-    )
-  } finally {
-    try {
-      rmSync(dir, { recursive: true, force: true })
-    } catch {
-      /* 临时目录删不掉不影响主流程 */
-    }
-  }
-}
-
-/** 从内存文本里抠登录态（两种形态） */
-function parseLoginState(text) {
-  if (!text) return null
-  const guid = deviceGuid()
-
-  // 形态 1：cookie 串。⚠ guid 优先从**同一段内存**里取 —— 服务端按
-  //   (openid, guid, token) 三元组校验，内存里这份才是 token 真正绑定的那个。
-  const cookie = /openid=([0-9A-Fa-f]{16,64});\s*accesstoken=([^;\s]+);\s*(?:refreshtoken=([^;\s]+);\s*)?(?:logintype=([A-Za-z]+))?/
-  let m = cookie.exec(text)
-  if (m) {
-    const expire = /access_token_expire_time=(\d{10})/.exec(text)
-    const memGuid = /guid=([0-9a-fA-F]{32})/.exec(text)
-    return {
-      openid: m[1],
-      accessToken: m[2],
-      refreshToken: m[3] || undefined,
-      loginType: /^WX/i.test(m[4] ?? '') ? '2' : '1',
-      guid: memGuid ? memGuid[1].toLowerCase() : guid,
-      // ⚠ 拿不到真实 expires_in 时按登录方式兜底（微信只有 2 小时，共用 30 天会 401）
-      expiresAt: expire ? Number(expire[1]) * 1000 : Date.now() + ttlFor(/^WX/i.test(m[4] ?? '') ? '2' : '1'),
-    }
-  }
-
-  // 形态 2：结构化串。⚠ 只认 1（QQ）/ 2（微信）；写别的值会让后续请求 401。
-  //   读不到 logintype 就按最短 TTL（微信 2 小时）保守兜底，续期后会被真实值修正。
-  const json = /"openid"\s*:\s*"([0-9A-Fa-f]{16,64})"[\s\S]{0,600}?"accessToken"\s*:\s*"([^"]+)"/
-  m = json.exec(text)
-  if (m) {
-    const rt = /"refreshToken"\s*:\s*"([^"]+)"/.exec(text)
-    return {
-      openid: m[1],
-      accessToken: m[2],
-      refreshToken: rt?.[1],
-      loginType: '1',
-      guid,
-      expiresAt: Date.now() + WX_TTL_MS,
-    }
-  }
-  return null
 }
 
 // ── 昵称 / 头像（profile.mjs 压平）────────────────────────────────────────
@@ -2065,7 +1836,7 @@ const FATAL_REFRESH_CODES = new Set([-107, -101])
 /**
  * 到期判定（与 autoclaw 同款语义）：
  *   过期 → true（renewSoft 用 refresh 自愈）；无到期字段 → 未知当可用，
- *   交给 chat 的 401 硬续期自愈（粘贴/本机导入常无到期）。
+ *   交给 chat 的 401 硬续期自愈（无到期字段时）。
  */
 function credentialExpired(credential) {
   let acct = acctOf(credential)
@@ -2169,16 +1940,15 @@ async function refreshMarvis(credential, persist) {
 //
 // hub 契约：beginLogin(openBrowser, { arg }) 立刻返回
 //   `{ url, opened: true, instructions, result }`。
-// `arg` 来自 loginMethods 条目（'QC' | 'WX' | 'desktop'）—— aggregate 的
+// `arg` 来自 loginMethods 条目（'QC' | 'WX'）—— aggregate 的
 // buildOne 把它传进来，多入口才能区分点了哪个。
 // 重活全部在 `result` 里（deferred 起步：连 findBrowser 的注册表扫描都不挡返回）。
 // ⚠ `opened: true` 是必须的：没它宿主会拿 `url` 再开一个系统默认浏览器窗口。
 
-/** 三条登录路（oauth 入口，粘贴入口 apiAuth 在后兜底） */
+/** 两条登录路（oauth 入口） */
 const LOGIN_METHODS = [
   { label: 'QQ 登录（隔离浏览器窗口）', arg: 'QC' },
   { label: '微信登录（隔离浏览器窗口）', arg: 'WX' },
-  { label: '从本机 Marvis 导入（需已安装并登录）', arg: 'desktop' },
 ]
 
 const LOGIN_INSTRUCTIONS = {
@@ -2190,7 +1960,6 @@ const LOGIN_INSTRUCTIONS = {
     '1) 会打开一个**独立的**浏览器窗口（不碰你日常浏览器）\n' +
     '2) 用微信扫码并确认\n' +
     '3) 授权完成后窗口会自己关掉，回到 magpie 即可',
-  desktop: '正在读取本机 Marvis 登录态…（需已安装 Marvis 并在客户端里登录过）',
 }
 
 /** deferred：fn 的重活推到宏任务里跑，beginLogin 不等它 */
@@ -2248,7 +2017,7 @@ function oauthLoginFlow(loginType, deps) {
       if (!browser) {
         throw new Error(
           '没有找到可用的 Chromium 内核浏览器（Chrome / Edge / 360 / QQ 浏览器都行）。' +
-            '请装一个，或改用「从本机 Marvis 导入」。',
+            '请装一个再试。',
         )
       }
 
@@ -2266,7 +2035,7 @@ function oauthLoginFlow(loginType, deps) {
       const virtualGuid = pendingDevices.take(callbackState) || (loginType === 'WX' ? callbackState : '')
       if (!virtualGuid) {
         throw new Error(
-          '登录流程已失效（找不到这次登录的设备标识）。请重新点一次登录，或改用「从本机 Marvis 导入」。',
+          '登录流程已失效（找不到这次登录的设备标识）。请重新点一次登录。',
         )
       }
 
@@ -2295,26 +2064,10 @@ function oauthLoginFlow(loginType, deps) {
   return { url, opened: true, instructions: LOGIN_INSTRUCTIONS[loginType], result }
 }
 
-/** 从本机 Marvis 导入（读进程内存，无浏览器） */
-function desktopLoginFlow(deps) {
-  const result = deferred(async () => {
-    const acct = await deps.importFromDesktop()
-    const loginType = acct.loginType === '2' ? 'WX' : 'QC'
-    return loginCredential(await withProfile(acct, loginType, deps), loginType)
-  })
-  return {
-    // ⚠ url 必须空串 + opened: true：宿主拿 url 去开会弹「没有可打开此链接的应用」
-    url: '',
-    opened: true,
-    instructions: LOGIN_INSTRUCTIONS.desktop,
-    result,
-  }
-}
-
 /**
  * 渠道登录入口。
- * @param {{ arg?: 'QC'|'WX'|'desktop', _deps?: object }} [opts]
- *   `_deps` 是离线测试的注入缝（stub 掉浏览器/换取/内存导入），生产不传。
+ * @param {{ arg?: 'QC'|'WX', _deps?: object }} [opts]
+ *   `_deps` 是离线测试的注入缝（stub 掉浏览器/换取），生产不传。
  */
 function beginLogin(opts = {}) {
   const arg = opts.arg ?? 'QC'
@@ -2322,12 +2075,9 @@ function beginLogin(opts = {}) {
     openIsolatedLogin,
     findBrowser,
     parseCallback,
-    importFromDesktop,
-    desktopAvailable,
     fetchUserProfile,
     ...opts._deps,
   }
-  if (arg === 'desktop') return desktopLoginFlow(deps)
   return oauthLoginFlow(arg === 'WX' ? 'WX' : 'QC', deps)
 }
 
@@ -2338,12 +2088,12 @@ export const marvisChannel = {
   displayName: DISPLAY_NAME,
 
   // ⚠️ 没有 apiAuth 粘贴入口：按 deepseek-harness-codearts 的 marvis 形态，
-  //    登录只走 QQ / 微信 OAuth（或从本机 Marvis 导入），不留手工粘贴兜底。
+  //    登录只走 QQ / 微信 OAuth，不留手工粘贴兜底。
   //    凭据由 beginLogin 换回后写进账号槽，chat/usage 直接读槽上的四件套。
 
   fallbackModels: fallbackModels(),
   /**
-   * 到期判定：过期 → true（renewSoft 用 refresh 自愈）；粘贴/导入无到期字段 →
+   * 到期判定：过期 → true（renewSoft 用 refresh 自愈）；无到期字段 →
    * 未知当可用，交给 chat 的 401 硬续期。
    */
   expired: credentialExpired,
@@ -2353,7 +2103,7 @@ export const marvisChannel = {
   catalog,
 
   /**
-   * 浏览器 OAuth（QQ / 微信）与「从本机 Marvis 导入」—— 三条登录路，
+   * 浏览器 OAuth（QQ / 微信）—— 两条登录路，
    * `loginMethods` 的 `arg` 区分入口（aggregate 的 buildOne 透传）。
    * 没有粘贴入口：凭据只能由这些登录路换取。
    */
@@ -2441,7 +2191,6 @@ export {
   stateOfUrl as marvisStateOfUrl,
   isCallbackUrl as marvisIsCallbackUrl,
   browserCandidates as marvisBrowserCandidates,
-  parseLoginState as marvisParseLoginState,
   accountLabel as marvisAccountLabel,
   pendingDevices as marvisPendingDevices,
   refreshMarvis as marvisRefresh,

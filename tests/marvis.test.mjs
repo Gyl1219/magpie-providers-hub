@@ -5,7 +5,7 @@
 //   本文件只测**宿主契约层**（AGENTS §5）—— 信封处理、错误分流的 Response 形态、
 //   成功流透传、usage 窗口形状、渠道对象形状。
 //
-// ⚠ src/marvis.mjs 是私有渠道文件（不进 npm 包、不进仓库）：
+// ⚠ src/marvis.mjs 是公开源码、本机按需渠道（暂不进 npm 包与 registry）：
 //   文件不存在的机器上整体跳过，不把套件搞红。
 
 import { test } from 'node:test'
@@ -482,9 +482,9 @@ if (!existsSync(MARVIS_URL)) {
   // ── 5. 渠道对象形状（aggregate 的懒加载与卡片依赖）─────────────────────────
 
   test('marvisChannel：id/无粘贴入口/checkin/expired 形状', () => {
-    // 本文件测公开渠道（随包发布）。私有那条在 marvis-private.mjs，id 不同。
+    // 本文件测公开渠道（本机按需、暂不随包）。私有那条在 marvis-private.mjs，id 不同。
     assert.equal(marvisChannel.id, 'marvis')
-    // 按 codearts 的 marvis 形态：登录只走 QQ/微信/本机导入，没有粘贴兜底。
+    // 按 codearts 的 marvis 形态：登录只走 QQ/微信，没有粘贴兜底。
     assert.equal(marvisChannel.apiAuth, undefined, '不得保留 apiAuth 粘贴入口')
     assert.deepEqual(marvisChannel.checkin(), { outcome: 'inactive' }, '无签到端点必须 inactive，绝不 failed')
     assert.equal(marvisChannel.expired(), true, '无凭据 → 过期')
@@ -516,9 +516,9 @@ if (!existsSync(MARVIS_URL)) {
     }
   })
 
-  // ── 6. 登录栈：OAuth URL / guid 绑定 / 换取契约 / 内存导入（离线 stub）────
+  // ── 6. 登录栈：OAuth URL / guid 绑定 / 换取契约（离线 stub）──────────────
   //
-  // beginLogin 的重依赖（浏览器 CDP / code 换取 / 进程内存）全部走 `_deps` 注入缝，
+  // beginLogin 的重依赖（浏览器 CDP / code 换取）全部走 `_deps` 注入缝，
   // 不起真浏览器、不发真网络。真机登录需要用户配合，不在这里冒充。
 
   const {
@@ -532,7 +532,6 @@ if (!existsSync(MARVIS_URL)) {
     marvisDeviceRegistry,
     marvisStateOfUrl,
     marvisIsCallbackUrl,
-    marvisParseLoginState,
     marvisPendingDevices,
     MARVIS_LOGIN_METHODS,
   } = await import(MARVIS_URL.href)
@@ -598,22 +597,6 @@ if (!existsSync(MARVIS_URL)) {
     const authPage =
       'https://graph.qq.com/oauth2.0/authorize?redirect_uri=https%3A%2F%2Fyybadaccess.3g.qq.com%2Fmarvis_client_login%2Fmarvis_oauth%3Flogin_type%3DQC'
     assert.equal(marvisIsCallbackUrl(authPage, null), false, '编码过的路径必须放行，不能误拦授权页自己')
-  })
-
-  test('parseLoginState：内存两种形态（cookie 串优先、JSON 兜底）', () => {
-    const memGuid = 'a'.repeat(32)
-    const a = marvisParseLoginState(
-      `openid=0123456789abcdef; accesstoken=TOK; refreshtoken=RT; logintype=WX; guid=${memGuid}; access_token_expire_time=1796545945;`,
-    )
-    assert.equal(a.openid, '0123456789abcdef')
-    assert.equal(a.accessToken, 'TOK')
-    assert.equal(a.loginType, '2')
-    assert.equal(a.guid, memGuid, 'guid 优先取同一段内存里的（token 绑 (openid,guid,token) 三元组）')
-    assert.equal(a.expiresAt, 1796545945 * 1000)
-    const b = marvisParseLoginState('{"openid":"0123456789abcdef","accessToken":"T2","refreshToken":"R2"}')
-    assert.equal(b.accessToken, 'T2')
-    assert.equal(b.loginType, '1', 'JSON 形态拿不到类型按 QQ 算（写别的值后续 401）')
-    assert.equal(marvisParseLoginState('nothing here'), null)
   })
 
   test('beginLogin 契约：立刻返回 opened/result，重活全在 result 里（authorize 不等登录）', async () => {
@@ -713,30 +696,6 @@ if (!existsSync(MARVIS_URL)) {
     assert.equal(marvisPendingDevices.size, 0)
   })
 
-  test('beginLogin desktop：本机导入 url 空串 + opened，loginType=2 → 微信', async () => {
-    const started = marvisChannel.beginLogin(undefined, {
-      arg: 'desktop',
-      _deps: {
-        desktopAvailable: async () => true,
-        importFromDesktop: async () => ({
-          openid: 'd1',
-          accessToken: 'dt',
-          loginType: '2',
-          guid: 'g'.repeat(32),
-          expiresAt: Date.now() + 1000,
-        }),
-        fetchUserProfile: async () => ({ nickname: '阿花' }),
-      },
-    })
-    assert.equal(started.url, '', 'url 必须空串 —— 宿主拿它开浏览器会弹「没有可打开此链接的应用」')
-    assert.equal(started.opened, true)
-    const cred = await started.result
-    assert.equal(cred.openid, 'd1')
-    assert.equal(cred.loginType, '2')
-    assert.equal(cred.nickname, '微信·阿花')
-    assert.equal(cred.guid, 'g'.repeat(32))
-  })
-
   test('parseCallback→exchangeCode：redirect 必须 manual、guid 必带、换取不带业务签名头', async () => {
     const guid = 'b'.repeat(32)
     const captured = {}
@@ -787,10 +746,10 @@ if (!existsSync(MARVIS_URL)) {
     )
   })
 
-  test('loginMethods：QQ / 微信 / 本机导入三条路（无粘贴兜底），arg 由 aggregate 透传', () => {
+  test('loginMethods：QQ / 微信两条路（无粘贴兜底），arg 由 aggregate 透传', () => {
     assert.deepEqual(
       MARVIS_LOGIN_METHODS.map((m) => m.arg),
-      ['QC', 'WX', 'desktop'],
+      ['QC', 'WX'],
     )
     for (const m of MARVIS_LOGIN_METHODS) assert.ok(m.label.length > 0)
     assert.equal(typeof marvisChannel.beginLogin, 'function')
@@ -807,7 +766,7 @@ if (!existsSync(MARVIS_URL)) {
   test('expired()：过期 true / 有效 false / 无到期未知当可用 / 无凭据 true', () => {
     assert.equal(marvisChannel.expired({ ...RT_CRED, expires_at: Date.now() + 60_000 }), false)
     assert.equal(marvisChannel.expired({ ...RT_CRED, expires_at: Date.now() - 1 }), true)
-    assert.equal(marvisChannel.expired(RT_CRED), false, '粘贴/导入常无到期 → 当可用，401 硬续期自愈')
+    assert.equal(marvisChannel.expired(RT_CRED), false, 'OAuth 槽对象可能无到期字段 → 当可用，401 硬续期自愈')
     assert.equal(marvisChannel.expired({ openid: 'o', accessToken: 't', guid: 'g', loginType: '1' }), false, '槽对象凭据可用')
     assert.equal(marvisChannel.expired({}), true, '没有凭据 → 过期')
     assert.equal(marvisChannel.expired(undefined), true)

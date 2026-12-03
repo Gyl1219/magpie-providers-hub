@@ -3,7 +3,7 @@
 //
 // 检查什么：
 //   1. REGISTRY_PR.md 里那段 registry.json 条目能被 JSON.parse；
-//   2. 它的 providers 与 tools/registry-entry.mjs 从 package.json files 实推的 14 条逐项相等；
+//   2. 它的 providers 与 tools/registry-entry.mjs 从 package.json files 实推的 13 条逐项相等；
 //   3. 它的 summary 与 registry-entry.mjs 的 SUMMARY 同文（防止只改了一处）；
 //   4. summary.zh 在 700 字以内、开头是总览句、不以七牛收尾。
 //
@@ -58,9 +58,12 @@ export function checkRegistryDoc(markdown, { shippedIds, summary, zhHead = ZH_HE
   if (en !== summary.en) problems.push('REGISTRY_PR.md 的 summary.en 与 tools/registry-entry.mjs 的 SUMMARY.en 不同文')
   const zhLen = [...zh].length
   if (zhLen > 700) problems.push(`summary.zh ${zhLen} 字，超过 700`)
-  // 开头必须是防冒名判据（与 registry-entry.mjs 的 ZH_HEAD 同源，不各写一份）
-  if (![...zh].slice(0, Math.max([...zhHead].length, 14)).join('').startsWith(zhHead)) {
+  // 开头必须是渠道总览（与 registry-entry.mjs 的 ZH_HEAD 同源，不各写一份）
+  if (!zh.startsWith(zhHead)) {
     problems.push(`summary.zh 开头不是「${zhHead}…」`)
+  }
+  if (/绿标|Our Free Model|同名包/.test(zh)) {
+    problems.push('summary.zh 不应占用摘要位置写徽标/防冒名说明')
   }
   if (/七牛[^。]*$/.test(zh)) problems.push('summary.zh 以七牛收尾，卡片截断会像七牛专用插件')
   return problems

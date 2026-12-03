@@ -43,8 +43,8 @@ const SITES = [
   {
     file: 'index.mjs',
     what: '懒加载名单',
-    from: "for (const name of ['lingxi', 'marvis-private', 'doubaowork', 'dola', 'qiniu', 'loomy', 'monkeycode', 'baizhi']) {",
-    to: "for (const name of ['lingxi', 'marvis-private', 'doubaowork', 'dola', 'qiniu', 'loomy', 'monkeycode', 'baizhi', 'qwenwork-intl']) {",
+    from: "for (const name of ['lingxi', 'marvis', 'marvis-private', 'doubaowork', 'dola', 'qiniu', 'loomy', 'monkeycode', 'baizhi']) {",
+    to: "for (const name of ['lingxi', 'marvis', 'marvis-private', 'doubaowork', 'dola', 'qiniu', 'loomy', 'monkeycode', 'baizhi', 'qwenwork-intl']) {",
   },
   {
     file: 'index.mjs',

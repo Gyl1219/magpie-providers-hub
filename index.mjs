@@ -5,7 +5,7 @@
 //   来自原项目：账号渠道、EAC 授权流程、本地服务与管理界面。
 //   本仓库新增：Magpie 供应商接口、浏览器管理入口、兼容测试。
 //
-// **一个插件，十四条随包供应商**：每个渠道是 magpie 里一条独立供应商
+// **一个插件，十三条随包供应商**：每个渠道是 magpie 里一条独立供应商
 // （`hub-astudio`、`hub-accio`…），各自登录 / 额度 / 开关 / 故障转移。
 // 模型 id 由 magpie 拼成 `hub-astudio/glm-5.3`（渠道前缀不再出现在我们返回的目录里）。
 //
@@ -38,7 +38,6 @@ import { accioChannel } from './src/accio.mjs'
 import { lobsteraiChannel } from './src/lobsterai.mjs'
 import { magicrewChannel, magicrewIntlChannel } from './src/magicrew.mjs'
 import { autoclawChannel, autoclawCnChannel } from './src/autoclaw.mjs'
-import { marvisChannel } from './src/marvis.mjs'
 import { todayChannel } from './src/today.mjs'
 import { todayIntlChannel } from './src/today-intl.mjs'
 import { existsSync } from 'node:fs'
@@ -46,9 +45,9 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 /**
- * ⚠️ 按需加载的渠道：lingxi / doubaowork / dola / loomy / monkeycode / baizhi
- * **不进 npm 包**（#652 评审：发布包只含 registry 所列渠道）。
- * qiniu 自 v0.12.0 起随包（本次登记 #614 通道），文件在包里就会被下面加载。
+ * ⚠️ 这张按需加载表**不决定是否随包**；是否进 npm 包只看 package.json 的 files。
+ * 当前 qiniu / loomy / monkeycode 随包；marvis / baizhi / lingxi / doubaowork / dola
+ * 不在 files 中。Marvis 暂留本机：新域名与 QQ/微信 app id 待 maintainer 确认。
  *
  * 本机源码里有对应文件就正常加载；发布包里没有（package.json 的 files 未列），
  * 这里静默跳过 —— magpie 把每个函数导出都当供应商，未过审的渠道混进发布包
@@ -56,7 +55,7 @@ import { dirname, join } from 'node:path'
  */
 const here = dirname(fileURLToPath(import.meta.url))
 const lazy = {}
-for (const name of ['lingxi', 'marvis-private', 'doubaowork', 'dola', 'qiniu', 'loomy', 'monkeycode', 'baizhi']) {
+for (const name of ['lingxi', 'marvis', 'marvis-private', 'doubaowork', 'dola', 'qiniu', 'loomy', 'monkeycode', 'baizhi']) {
   const file = join(here, 'src', `${name}.mjs`)
   if (existsSync(file)) {
     try {
@@ -72,8 +71,9 @@ export const HubMagicrewPlugin = makeHubPlugin(magicrewChannel)
 export const HubMagicrewIntlPlugin = makeHubPlugin(magicrewIntlChannel)
 // 按需渠道：有才导出
 export const HubLingxiPlugin = lazy.lingxi ? makeHubPlugin(lazy.lingxi.lingxiChannel) : undefined
-// 公开 marvis：随包发布（registry 登记后即为正式渠道）
-export const HubMarvisPlugin = makeHubPlugin(marvisChannel)
+// 公开 marvis：源码保留、本机按需；新域名与 QQ/微信 app id 待 maintainer 确认，
+// 暂时不进 npm 包、不登记社区 registry（文件不在时导出 undefined）。
+export const HubMarvisPlugin = lazy.marvis ? makeHubPlugin(lazy.marvis.marvisChannel) : undefined
 // 私有 marvis：本机薄壳，不随包；同一份实现，只换 id 与显示名
 export const HubMarvisPrivatePlugin = lazy['marvis-private'] ? makeHubPlugin(lazy['marvis-private'].marvisPrivateChannel) : undefined
 export const HubDoubaoWorkPlugin = lazy.doubaowork ? makeHubPlugin(lazy.doubaowork.doubaoworkChannel) : undefined
@@ -98,7 +98,7 @@ export const HUB_PLUGINS = {
   HubMagicrewPlugin,
   HubMagicrewIntlPlugin,
   ...(HubLingxiPlugin === undefined ? {} : { HubLingxiPlugin }),
-  HubMarvisPlugin,
+  ...(HubMarvisPlugin === undefined ? {} : { HubMarvisPlugin }),
   ...(HubMarvisPrivatePlugin === undefined ? {} : { HubMarvisPrivatePlugin }),
   ...(HubDoubaoWorkPlugin === undefined ? {} : { HubDoubaoWorkPlugin }),
   ...(HubDolaPlugin === undefined ? {} : { HubDolaPlugin }),

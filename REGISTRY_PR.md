@@ -1,196 +1,191 @@
-# REGISTRY_PR.md — 上架 magpie 社区（registry.json）的 PR 材料
+# REGISTRY_PR.md — magpie 社区 registry 条目与 PR 材料
 
-> 目标：让插件在 magpie 的「发现」页带**绿标「magpie 社区」**（现在是 GitHub 话题
-> 巡检器搜到的黄色「未审阅」卡）。
+> 目标：维护 `magpie-community/plugins` 的 `registry.json` 中
+> `magpie-providers-hub` 条目。当前在途 PR：**#1956**。
 >
-> **现状（2026-12-04 实测线上 `registry.json`）**：`magpie-providers-hub` 条目是
-> **11 条 providers**（`hub-astudio` … `hub-qiniu`），**没有** marvis、没有 Today 两条，
-> `summary.zh` 1346 字。本仓发布包实为 **14 条** —— 本文件里的条目就是补齐后的最终形态。
+> **现状（2026-12-04 实测线上 `registry.json`）**：条目为 **11 条 providers**，
+> 没有 `hub-today` / `hub-today-intl`，也没有 `hub-marvis`。
+> 本次随包发布为 **13 条**，只新增 Today 国内/国际两条。
 >
-> 证据链：社区仓库里每一张绿标卡都对应 `registry.json` 里的一条，且都是**外部作者提
-> PR 合进来的** —— `git log` 实测：
-> ```
-> 47cda88 2026-10-28 MYCF711  registry: add OfficeAce (officeace-auth) (#399)
-> 6a9c528 2026-10-29          loomy: add the iFlytek Loomy plugin (#175)
-> eeb344f 2026-10-29          catpaw: add the Meituan CatPaw plugin (#174)
-> 3104d00 2026-10-29          registry: add ComfyUI local model bridge (#497)
-> ```
+> **Marvis 拆出本条 PR**：源码与 QQ/微信浏览器登录保留在本仓库，
+> 但暂不进 npm 包、不登记 registry；新域名 `yybadaccess.3g.qq.com` 与借用的
+> QQ/微信 OAuth app id 需 maintainer 单独确认。进程内存读取与「导入本机登录态」
+> 已删除，不会随单独 PR 带回。
 
-## 〇、审核红线（先自查，否则会被 block）
+## 〇、审核红线（先自查）
 
-MYCF711 的 #399 在 2026-10-27 被卡住的原话：
-
-> The 10-27 review blocked it on `src/self-register.mjs` in officeace-auth 0.1.8,
-> which rewrote magpie's `~/.cache/magpie/plugin-market.json` on every load. …
-> grep over index.mjs and src/: **no fs writes, child_process, eval or HOME/cache paths**.
-
-本仓库已按这条标准整改（2026-10-30，有回归网 `tests/no-host-writes.test.mjs`）：
+本仓库按 PR #502 的审核标准整改，并有 `tests/no-host-writes.test.mjs` 持续看守：
 
 | 项 | 状态 |
 |---|---|
-| 自注册（写 magpie 市场缓存） | **已移出发布包** → `tools/self-register.mjs`（仓库内手工工具，不进 npm） |
-| 加载探针：市场缓存 mtime/内容零变化 | 通过（审核同款探针，见测试红线③） |
-| 登录用 Chromium 一次性 profile | 从 `~/.cache/magpie` 挪到系统临时目录 |
-| `child_process` 用途 | ① AutoClaw 桌面端凭据探测（execFileSync）② MagiCrew / MonkeyCode 浏览器登录（spawn Chrome）—— **仅在登录时，加载时不跑** |
-| 凭据落点 | **只在两处**：magpie 账号槽（`client.auth.set` / `getAuth`）+ 本进程内存。v0.5.0 起不再写 `~/.config/magpie/<channel>-credential.json`（#502 审核第 2 条：那里默认 0644） |
-| 只读引用 | magpie 的模型缓存（只读，作目录兜底） |
+| 自注册（写 magpie 市场缓存） | **已移出发布包** → `tools/register-local.mjs`（仓库内手工工具，不进 npm） |
+| 加载探针：市场缓存 mtime/内容零变化 | 通过（审核同款探针） |
+| 登录用 Chromium 一次性 profile | 放系统临时目录，不写 `~/.cache/magpie` |
+| `child_process` 用途 | 仅登录时拉起浏览器 / AutoClaw 本机凭据探测；模块加载与请求转发时不跑 |
+| 凭据落点 | **magpie 账号槽 + 本进程内存**；不写 `~/.config/magpie/<channel>-credential.json` |
+| 只读引用 | magpie 模型缓存（只读，作目录兜底） |
 
-## 一、提交方式（不用手动 fork）
+## 一、registry.json 的条目（13 条随包渠道）
 
-1. 打开 https://github.com/magpie-community/plugins/blob/main/registry.json
-2. 右上角铅笔 **Edit**
-3. 把 `plugins` 数组里 `magpie-providers-hub` 那条**整条替换**成下面这段
-4. **Propose changes** → GitHub 会提示「你没有写权限，已为你创建 fork」→ 这就是自动 fork
-5. 填标题/正文（下面有草稿）→ **Create pull request**
-
-## 二、registry.json 的条目（14 条随包渠道）
-
-> ⚠️ 这段**不要手抄**。它是 `package.json` 的 `files` 的函数：
+> ⚠️ 这段不要手抄。它由 `package.json` 的 `files` 与 `tools/registry-entry.mjs`
+> 的 `SHIPPED_IDS` / `SUMMARY` 生成：
 >
 > ```bash
-> node tools/registry-entry.mjs          # 打条目片段（id 从 files 实推）
-> node tools/registry-entry.mjs --check  # 校验：条数=14 / 随包渠道与 files 一致 / 摘要字数
+> node tools/registry-entry.mjs          # 打印条目片段
+> node tools/registry-entry.mjs --check  # 校验条数、files 一致性、摘要规则
 > ```
 >
-> 当前实跑结果：**14 条渠道，`summary.zh` 700 字，`summary.en` 1394 字符**。
+> 当前实跑结果：**13 条渠道，`summary.zh` 641 字，`summary.en` 1395 字符**。
 
 ```json
 {
-    "package": "magpie-providers-hub",
-    "name": "Providers Hub",
-    "providers": [
-      "hub-accio",
-      "hub-astudio",
-      "hub-autoclaw",
-      "hub-autoclaw-cn",
-      "hub-lobsterai",
-      "hub-loomy",
-      "hub-magicrew",
-      "hub-magicrew-intl",
-      "hub-marvis",
-      "hub-monkeycode",
-      "hub-monkeycode-intl",
-      "hub-qiniu",
-      "hub-today",
-      "hub-today-intl"
-    ],
-    "community": true,
-    "summary": {
-      "en": "Badge must read “magpie community”: any other badge on a same-name package is not ours (Gyl1219/magpie-providers-hub). Fourteen providers in one install: AStudio, Accio, LobsterAI, MagiCrew (CN + Intl), AutoClaw (Intl + CN), Loomy, MonkeyCode (CN + Intl), Qiniu MaaS, Tencent Marvis and Today (CN + Intl). One provider per channel (hub-<channel>): each has its own sign-in, metering, on/off switch and failover. AStudio: Spark + DeepSeek with daily check-in credits; the standalone astudio plugin uses Responses; both draw on one points pool. Accio: 15 models priced by multiplier. LobsterAI: DeepSeek/GLM/Kimi, image input. MagiCrew: credit packs banded by expiry. AutoClaw: reads the desktop app login or takes a pasted token; importing rotates the one-time refresh token and signs the AutoClaw desktop app out; web OAuth and SMS are not supported here (use opencode-autoclaw-auth), and both read one account's balance. Loomy: WeChat QR or SMS; opencode-loomy-auth has SMS and pasted session only; both read one balance. MonkeyCode: sign-in swaps the key, three quota tiers. Qiniu MaaS: pay-as-you-go with check-in credits. Marvis: QQ / WeChat OAuth or importing the local sign-in. Today: paste a session cookie; requests land in your own Today main conversation, no tool calls, one model per account at a time. Third-party adapter of iJetLi/dsh-providers-hub (MIT); no DSH needed at runtime.",
-      "zh": "绿标必须是「magpie 社区」，其它徽标（含 Our Free Model）的同名包非本仓发布；本仓 Gyl1219/magpie-providers-hub；十四家供应商一起装：AStudio（讯飞）、Accio（阿里）、LobsterAI（有道龙虾）、超级麦吉 MagiCrew（国内+国际）、AutoClaw（国内+国际）、Loomy（讯飞）、MonkeyCode（国内+国际）、七牛云 MaaS、腾讯 Marvis、Today（国内+国际）。一渠道一供应商（hub-渠道），各自登录、额度、开关与故障转移。AStudio：星火与 DeepSeek，签到送积分；独立 astudio 插件走 Responses，共用积分池。Accio：15 模型按倍率计费。LobsterAI：DeepSeek/GLM/Kimi，可看图。MagiCrew：积分按到期日分档。AutoClaw：读桌面登录态或贴 token；导入会轮换一次性 refresh_token，桌面客户端会被登出、需重登；不支持网页 OAuth 与短信（用 opencode-autoclaw-auth）；共用同一积分。Loomy：微信扫码或短信；opencode-loomy-auth 只有短信与粘贴 session；共用同一积分。MonkeyCode：登录换 Key，三档额度。七牛云：按量计费 + 签到。Marvis：QQ/微信 OAuth 或导入本机登录态。Today：贴会话 Cookie；请求写进你的 Today 主对话，不支持工具调用，同账号串行。第三方适配 iJetLi/dsh-providers-hub（MIT）。"
-    }
+  "package": "magpie-providers-hub",
+  "name": "Providers Hub",
+  "providers": [
+    "hub-accio",
+    "hub-astudio",
+    "hub-autoclaw",
+    "hub-autoclaw-cn",
+    "hub-lobsterai",
+    "hub-loomy",
+    "hub-magicrew",
+    "hub-magicrew-intl",
+    "hub-monkeycode",
+    "hub-monkeycode-intl",
+    "hub-qiniu",
+    "hub-today",
+    "hub-today-intl"
+  ],
+  "community": true,
+  "summary": {
+    "en": "Thirteen providers in one install: AStudio, Accio, LobsterAI, MagiCrew (CN + Intl), AutoClaw (Intl + CN), Loomy, MonkeyCode (CN + Intl), Qiniu MaaS and Today (CN + Intl). One provider per channel (hub-<channel>): each has its own sign-in, metering, on/off switch and failover. AStudio: Spark + DeepSeek with daily check-in credits; the standalone astudio plugin uses Responses; both draw on one points pool. Accio: 15 models priced by multiplier. LobsterAI: DeepSeek/GLM/Kimi, image input. MagiCrew: credit packs banded by expiry. AutoClaw: reads the desktop app login or takes a pasted token; importing rotates the one-time refresh token and signs the AutoClaw desktop app out; web OAuth and SMS are not supported here (use opencode-autoclaw-auth), and both read one account's balance. Loomy: WeChat QR or SMS; opencode-loomy-auth has SMS and pasted session only; both read one balance. MonkeyCode: sign-in swaps the key, three quota tiers. Qiniu MaaS: sk- API key for inference; optional AK/SK is used only for read-only usage. Today: paste a session cookie; requests remain in your Today main conversation and may be saved to memory; no tool calls, one account serializes model switching and replies. The international site offers email OTP upstream, but this plugin does not implement it and uses cookies only. Third-party adapter of iJetLi/dsh-providers-hub (MIT); no DSH needed at runtime.",
+    "zh": "十三条供应商一起装：AStudio（讯飞）、Accio（阿里）、LobsterAI（有道龙虾）、超级麦吉 MagiCrew（国内+国际）、AutoClaw（国内+国际）、Loomy（讯飞）、MonkeyCode（国内+国际）、七牛云 MaaS、Today（国内+国际）。一渠道一供应商（hub-渠道），各自登录、额度、开关与故障转移。AStudio：星火与 DeepSeek，签到送积分；独立 astudio 插件走 Responses，共用积分池。Accio：15 模型按倍率计费。LobsterAI：DeepSeek/GLM/Kimi，可看图。MagiCrew：积分按到期日分档。AutoClaw：读桌面登录态或贴 token；导入会轮换一次性 refresh_token，桌面客户端会被登出、需重登；不支持网页 OAuth 与短信（用 opencode-autoclaw-auth）；共用同一积分。Loomy：微信扫码或短信；opencode-loomy-auth 只有短信与粘贴 session；共用同一积分。MonkeyCode：登录换 Key，三档额度。七牛云：sk- API Key 调模型，AK/SK 仅用于只读用量。Today：贴会话 Cookie；请求留在你的 Today 主对话，也可能被记进记忆；不支持工具调用，同账号串行；国际站上游有邮箱验证码，本插件尚未实现，仍只用 Cookie。第三方适配 iJetLi/dsh-providers-hub（MIT）。"
   }
+}
 ```
 
-### 摘要为什么这么写
+### 摘要规则
 
-旧版 `summary.zh` 有一千多字，magpie 的卡片只露出**一句话**（尾部）。用户看到的
-是七牛那一段的结尾「为七牛唯一入口……」，读起来像「这是个七牛专用插件」——
-清单本身没错，是**摘要写法**把人误导了。
+旧版 `summary.zh` 有一千多字，卡片只露出前两行，尾部「为七牛唯一入口……」
+会让用户误以为这是七牛专用插件。现在由 `assertSummary()` 守住：
 
-现在的规则（门禁在 `tools/registry-entry.mjs` 的 `assertSummary()`）：
-
-1. **第一句是防冒名判据**（绿标必须是「magpie 社区」）+ 总览，**14 个渠道名全部点名**
-   （`OVERVIEW_NAMES` 逐项检查），截断也不会误读成单渠道插件；
-2. 之后每渠道一句要点（登录方式 / 额度形态 / 能力边界）；
-3. `summary.zh` ≤ **700 字**、`summary.en` ≤ **1400 字符**（`ZH_LIMIT` 常量）；
-4. 不以七牛收尾。
+1. 第一句必须是**十三条渠道的总览**，`OVERVIEW_NAMES` 逐项检查；
+2. 之后每渠道一句要点，写清登录方式、额度形态和真实能力边界；
+3. `summary.zh` ≤ **700 字**，`summary.en` ≤ **1400 字符**；
+4. 不以七牛收尾；
+5. **不在摘要里写绿标 / 防冒名说明**：绿标由 registry 的 `community: true`
+   决定，摘要的有限位置应留给渠道说明。仓库 README 仍可保留作者与来源提示。
 
 ### 只登记随包发售的渠道
 
-`package.json` 的 `files` 里有的渠道文件才登记。#652 评审定的口径：registry 条目的
-`providers` 与用户装到的插件必须一一对应，多登记的 id 在 magpie 里点开会是空供应商。
+`providers` 必须与用户从 npm 包实际加载到的渠道一一对应，否则 magpie 里会出现
+空供应商。当前分类：
 
-- **不登记**：`hub-lingxi`（私有）、`hub-doubaowork` / `hub-dola` / `hub-baizhi`
-  （源码在仓库、本机按需、不随包）；
-- **`hub-qwenwork-intl`（千问国际站）同样不登记**：它的源码目前不在 `files` 里。
-  要登记得先把 `src/qwenwork-intl*.mjs` 接回注册点并发版，那是一条独立的 PR。
+- **随包并登记（13 条）**：`SHIPPED_IDS`；
+- **注册但不随包、不登记**：`hub-baizhi`、`hub-marvis`；
+- **源码在、注册点未接回、不登记**：`hub-qwenwork-intl`；
+- **私有渠道**：当前没有；机制仍保留给未来的 `PRIVATE_IDS`。
 
-## 三、PR 标题与正文（直接复制）
+`index.mjs` 与 `src/aggregate.mjs` 对 baizhi / marvis 都是
+`existsSync + 动态 import`：发布包没有对应文件时安全跳过，不会因为少一个文件
+导致整个插件入口加载失败。
 
-> ⚠️ **本次是「补登 3 个 provider + 换摘要」。**
-> 线上条目现在 11 条，本次补 **`hub-marvis`**（腾讯 Marvis）与 **`hub-today` /
-> `hub-today-intl`**（Today 国内/国际），共 14 条，并把 summary 换成以判据开头的短版
-> （zh 1346 → 700 字，en 2782 → 1394 字符）。
-> **顺序前提**：npm 上必须有带这三个渠道的版本（**0.13.9 起**），否则用户点安装装不到。
+## 二、PR #1956 的更新口径
+
+本次是「**补登 2 个 provider + 修正摘要 + 修复 Today 复审问题**」。
+线上 11 条 → 13 条，只新增：
+
+- `hub-today`：Today 国内站 `todayai.cn`；
+- `hub-today-intl`：Today 国际站 `today.ai`。
+
+npm 版本要求：**0.13.10 起**（0.13.9 虽有 Today，但不含本次锁与切模型修复；
+0.13.10 同时不再把 Marvis 打入发布包）。
 
 **Title**
 
 ```
-registry: magpie-providers-hub 补登 Marvis 与 Today 双渠道（14 providers）
+registry: magpie-providers-hub 补登 Today 双渠道（13 providers）
 ```
 
 **Body**
 
 ```markdown
-在 `magpie-providers-hub` 条目里补登 3 个随包渠道，并把 summary 换成以「绿标判据」开头的短版 —— 逐渠道差异说明照旧保留，长度从 1346 字降到 700 字。
+更新 `magpie-providers-hub` 条目：补登 `hub-today` / `hub-today-intl`，providers 从 11 条变为 13 条，并按复审意见修正摘要与 Today 实现。
 
-**新增渠道**
+**Today 修复（回应 review）**
 
-- `hub-marvis`（腾讯 Marvis）：登录走 QQ / 微信 OAuth（隔离浏览器窗口），或直接导入本机已有的 Marvis 登录态；没有粘贴 token 的入口。模型用 Marvis 自己的槽位 —— 它没有远端目录端点（9 个候选端点实测全 404），所以只列确知可用的槽位。
-- `hub-today` / `hub-today-intl`（Today 国内站 / 国际站）：粘贴会话 Cookie，插件用 Cookie 换短命 JWT 再发消息。**能力边界写进了摘要**：不支持工具调用（请求里的 `tools` 一律丢弃，目录里每个模型声明 `tool_call: false`）；每次请求都以用户自己的身份写进他的 Today 主对话、可能进「记忆」；同一账号同一时刻只有一个当前模型，故插件对「切模型 → 发消息 → 收回复」串行化。
+- 账号锁改为显式等待队列；排队等锁支持 abort，锁有持有上限，`release()` 幂等。
+- 流式响应无论正常结束、出错、开始前取消、读首块后取消，还是 Response 被直接丢弃，都会释放账号锁；不再依赖生成器是否真正启动。
+- `PUT /v1/pricing/model-option` 失败不再吞掉后继续发消息：直接返回错误，避免回复实际由服务端默认模型作答却标成请求模型。
+- 新增回归测试覆盖三种流取消、排队 abort、锁硬上限和切模型 500 时不发送 `/v1/messages`。
 
-**摘要**：中文 700 字 / 英文 1394 字符（原来 1346 / 2782）。第一句改成「绿标必须是「magpie 社区」，其它徽标（含 Our Free Model）的同名包非本仓发布」，把防冒名判据从署名附注提到最前；之后是 14 个渠道名一句话总览。
+**摘要修正**
 
-**不登记的两类**：`hub-lingxi` 是私有渠道；`hub-doubaowork` / `hub-dola` / `hub-baizhi` / `hub-qwenwork-intl` 的源码不在发布包的 `files` 里（本机按需），按 #652 口径不登记。
+- 删除开头的绿标 / 防冒名句；绿标由 `community: true` 决定。
+- 删除「七牛签到 / check-in credits」：`hub-qiniu` 的 checkin 恒为 inactive，`sk-` 只用于推理，可选 AK/SK 仅用于只读用量。
+- Today 明确写：请求留在用户自己的 Today 主对话，也可能被记进记忆；不支持工具调用；同账号串行。国际站上游虽有邮箱验证码，但本插件尚未实现，仍只支持粘贴会话 Cookie，摘要不宣称已支持 OTP。
+- 移除 Marvis；本条目只含 13 条随包渠道。
 
-**真机验证**（Windows / Node 24）：14 条渠道在包内 `npm test` 全绿；Today 两条的 Cookie→JWT→`/v1/messages`→`/v1/conversations/messages` 轮询、Marvis 的 OAuth 与导入路径均有测试覆盖（`tests/today.test.mjs`、`tests/marvis.test.mjs`）。
+**Marvis 另行处理**
 
-其余不变：`package` / `name` / `community` 未动，`registry.json` 其它条目逐字节一致，不写宿主文件（`tests/no-host-writes.test.mjs` 仍覆盖）。
+Marvis 已从 npm `files` 与本 registry 条目移除，源码保留为本机按需渠道。进程内存读取 / 本机登录态导入已删除，仅保留 QQ/微信隔离浏览器登录与 refresh。新域名和 OAuth app id 待 maintainer 确认后单独提 PR。
 
-来源：[magpie-providers-hub](https://github.com/Gyl1219/magpie-providers-hub)，是 [iJetLi/dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub) 的第三方适配（MIT；署名见 README、UPSTREAM.md、NOTICE.md）。
+**验证**
 
-十四条渠道 —— 一渠道一个 id（`hub-<渠道>`），各自登录、额度、开关与故障转移：
+- `node --test --import ./tests/setup.mjs tests/*.test.mjs` 全绿；
+- `node tools/registry-entry.mjs --check` 与 `node tools/check-registry-doc.mjs` 通过；
+- `npm pack` 后确认包内没有 `src/marvis.mjs`，且缺少该文件时入口可正常 import、其余 13 条渠道均可注册；
+- 不写宿主文件，`tests/no-host-writes.test.mjs` 持续覆盖。
+
+来源：[Gyl1219/magpie-providers-hub](https://github.com/Gyl1219/magpie-providers-hub)，是 [iJetLi/dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub) 的第三方适配（MIT；署名见 README、UPSTREAM.md、NOTICE.md）。
+
+13 条渠道 —— 一渠道一个 id（`hub-<渠道>`），各自登录、额度、开关与故障转移：
 
 `hub-astudio` `hub-accio` `hub-lobsterai` `hub-magicrew` `hub-magicrew-intl`
-`hub-marvis` `hub-autoclaw` `hub-autoclaw-cn` `hub-loomy` `hub-monkeycode`
+`hub-autoclaw` `hub-autoclaw-cn` `hub-loomy` `hub-monkeycode`
 `hub-monkeycode-intl` `hub-qiniu` `hub-today` `hub-today-intl`
 ```
 
-### 在途 PR 的收敛（本仓内部记录，不进 PR 正文）
-
-同一时间有三条 PR 改同一个 `providers` 数组，互相冲突，需收敛成上面这一条：
+## 三、在途 / 已关闭 PR 的关系
 
 | PR | 内容 | 处理 |
 |---|---|---|
-| #1112 | 只加 `hub-marvis`（11 → 12） | 被本条吸收，关闭并说明 |
-| #1448 | 加防冒名判据 + 登记 `hub-qwenwork-intl` | 判据部分被本条吸收；`qwenwork-intl` 未随包，**不登记** |
-| #1758 | 加 `hub-today` / `hub-today-intl`（11 → 13） | 被本条吸收（本条另含 marvis） |
+| #1112 | 只加 `hub-marvis`（11 → 12） | 已关闭并指向 #1956；Marvis 现拆为单独后续 PR |
+| #1448 | 防冒名判据 + 登记 `hub-qwenwork-intl` | 已关闭；摘要不再写防冒名句，qwenwork-intl 未接回注册点，不登记 |
+| #1758 | 加 Today 双渠道（11 → 13） | 已关闭并由 #1956 吸收 |
+| #1956 | 原为 14 条（含 Marvis） | 更新为 13 条，只新增 Today 双渠道，并回应锁 / 模型切换复审 |
 
-## 四、PR 之后的验证
+## 四、合并后验证
 
 ```bash
-magpie plugin add magpie-providers-hub     # 按包名装得上
-# 发现页搜 Providers Hub → 绿标「magpie 社区」+ 十四条 provider 的「承载 …」
-# 卡片摘要是「绿标必须是「magpie 社区」…十四家供应商一起装：…」
+magpie plugin add magpie-providers-hub
+# 发现页确认 community 绿标；插件应出现 13 个 provider。
+# Today 国内/国际分别登录 Cookie，验证模型目录、对话、取消后同账号可继续请求。
 ```
 
-⚠️ `scripts/new-to-npm.sh` 会把「npm 上还没有的包」标出来，但 `pr.yml` 的注释写明
-**不阻断合并**（`@magpie-community/*` 从 dist 分支装）。我们是非 scope 包名，
-所以 npm 发布仍要尽快落地 —— 否则用户点了「安装」会装不到最新版。
+npm 包发布后需直查官方 registry 确认版本传播完成；不能只看 publish CI 日志里的
+`+ magpie-providers-hub@x.y.z`。
 
-## 五、本文件自带的自检
+## 五、本文件的自检
 
 ```bash
 cd magpie-providers-hub
 
-# ① 条目取材：id 从 package.json 的 files 实推，不手抄
 node tools/registry-entry.mjs --check
-# 期望输出：registry 条目校验通过：14 条渠道，summary.zh 700 字，summary.en 1394 字符
+# registry 条目校验通过：13 条渠道，summary.zh 641 字，summary.en 1395 字符
 
-# ② 文档与代码一致：本文件那段 JSON 与 files 实推、与 tools 里的常量逐项相等
 node tools/check-registry-doc.mjs
-# 期望输出：REGISTRY_PR.md 与代码一致：14 条渠道，summary.zh 700 字，summary.en 1394 字符
+# REGISTRY_PR.md 与代码一致：13 条渠道，summary.zh 641 字，summary.en 1395 字符
 
-# ③ 三条一起跑（npm test 里也挂了同一组断言）
 npm test
 ```
 
-第 ② 段是**文档与代码一致性**的门禁：手改了 `package.json` 的 `files`（或增删了一个
-渠道文件）却忘了改本文件，它会以非 0 退出并指出是「少了 / 多了」哪个 id。
-`tests/registry-doc.test.mjs` 把 ①② 的断言搬进了 `npm test`，并额外要求
-「`files` 实推的渠道集合」== 「`aggregate.mjs` 的 `PROVIDER_IDS` 去掉私有/按需渠道」——
-后者才是真正的不变量：`CHANNEL_FILES` 这张手写表漏一项，两边立刻对不上。
+`tests/registry-doc.test.mjs` 把上述一致性检查搬进 `npm test`：
 
-两个脚本都在 `tools/` 里，**不进 npm 包**（`files` 未列 `tools/`）；
-它们不做任何宿主写入，只是读 `package.json` 与 `src/` 的文件名。
+1. `package.json` 的 `files` 实推集合 == `SHIPPED_IDS`；
+2. `PROVIDER_IDS` == 随包 + 本机按需 + 私有，未接回渠道不得混入；
+3. `SUMMARY` 通过摘要规则；
+4. 本文件 JSON 与代码常量逐项一致；
+5. 反向注入（改摘要、删 provider、加私有 id、写徽标文案）必须被报错，防止门禁永远通过。
+
+两个工具都在 `tools/`，不进 npm 包，也不写任何宿主文件。

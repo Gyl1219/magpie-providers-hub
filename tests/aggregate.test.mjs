@@ -25,9 +25,9 @@ const build = async (options = {}, exportName = 'HubAStudioPlugin') => {
   return { plugin, cfg, provider: cfg.provider[plugin.provider.id] }
 }
 
-test('每个实例只注册自己那一条（七条必备 + 本机按需渠道）', async () => {
-  for (const id of ["hub-astudio","hub-accio","hub-lobsterai","hub-magicrew","hub-magicrew-intl","hub-autoclaw","hub-autoclaw-cn"]) assert.ok(PROVIDER_IDS.includes(id), `七条必备渠道缺 ${id}`)
-  // 数量随环境变（本机多出按需渠道），发布包恒为七条 —— 一致性比绝对数重要
+test('每个实例只注册自己那一条（随包必备 + 本机按需渠道）', async () => {
+  for (const id of ["hub-astudio","hub-accio","hub-lobsterai","hub-magicrew","hub-magicrew-intl","hub-autoclaw","hub-autoclaw-cn"]) assert.ok(PROVIDER_IDS.includes(id), `基础必备渠道缺 ${id}`)
+  // 数量随环境变（本机多出按需渠道）；发布包恒为 SHIPPED_IDS 的 13 条。
   assert.equal(PROVIDER_IDS.length, REGISTERED_CHANNELS.length, '每个渠道一个供应商')
   assert.equal(new Set(PROVIDER_IDS).size, PROVIDER_IDS.length, '供应商 id 必须唯一')
   for (const id of PROVIDER_IDS) assert.match(id, /^hub-[a-z0-9-]+$/, `供应商 id 必须是 ASCII：${id}`)
@@ -43,11 +43,11 @@ test('每个实例只注册自己那一条（七条必备 + 本机按需渠道�
   }
 })
 
-test('登录入口：oauth 在前、粘贴型在后（灵犀两条，marvis 三条，其余一条）', async () => {
+test('登录入口：oauth 在前、粘贴型在后（LobsterAI 三条，Marvis 两条，其余按渠道实现）', async () => {
   for (const [exportName, makePlugin] of Object.entries(HUB_PLUGINS)) {
     const plugin = await makePlugin({}, {})
     const methods = plugin.auth.methods
-    // LobsterAI 的登录 + 手动导入 + 文件导入 = 3；marvis 的 QQ / 微信 / 本机导入 = 3。
+    // LobsterAI 的登录 + 手动导入 + 文件导入 = 3；Marvis 只有 QQ / 微信两个浏览器 OAuth 入口。
     assert.ok(methods.length >= 1 && methods.length <= 5, `${exportName} 入口数异常：${methods.length}`)
     const apiIndexes = methods.map((m, i) => (m.type === 'api' ? i : -1)).filter((i) => i >= 0)
     const oauthMethods = methods.filter((m) => m.type === 'oauth')

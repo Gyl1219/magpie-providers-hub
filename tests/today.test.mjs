@@ -388,3 +388,121 @@ test('切模型：同账号并发不同模型串行执行，PUT 与轮询不交�
     assert.deepEqual(log.filter((x) => x.startsWith('PUT')).sort(), ['PUT:model.deepseek-v4.1-flash', 'PUT:model.glm-5.3'])
   } finally { stub.restore() }
 })
+
+// ── 锁生命周期：任何路径都必须释放；PUT 失败必须失败 ─────────────────────
+
+const sleep2 = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** 卡住就报错，避免「锁没释放」把用例挂死到 240s。 */
+function withTimeout(promise, ms, label = '操作') {
+  let timer
+  const guard = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}超时 ${ms}ms（疑似锁未释放）`)), ms)
+  })
+  return Promise.race([promise, guard]).finally(() => clearTimeout(timer))
+}
+
+test('锁：读 body 前取消 → 释放，同账号下一请求快速完成', async () => {
+  const stub = installFetch(happyRoutes())
+  try {
+    const channel = makeTodayChannel(TODAY)
+    const cred = { cookie: 'session_token=cancel-before-body' }
+    const res = await channel.chat(cred, { body: { model: 'glm-5.3', stream: true, messages: [{ role: 'user', content: 'x' }] } })
+    assert.equal(res.status, 200)
+    await res.body.cancel() // 一块都没读就取消
+    const t0 = Date.now()
+    const res2 = await withTimeout(
+      channel.chat(cred, { body: { model: 'glm-5.3', stream: false, messages: [{ role: 'user', content: 'y' }] } }),
+      2000, '下一请求',
+    )
+    assert.equal(res2.status, 200)
+    assert.ok(Date.now() - t0 < 1500, '取消后下一请求不应卡在上一把锁上')
+  } finally { stub.restore() }
+})
+
+test('锁：读第一块后取消 → 释放，同账号下一请求快速完成', async () => {
+  const stub = installFetch(happyRoutes())
+  try {
+    const channel = makeTodayChannel(TODAY)
+    const cred = { cookie: 'session_token=cancel-after-first' }
+    const res = await channel.chat(cred, { body: { model: 'glm-5.3', stream: true, messages: [{ role: 'user', content: 'x' }] } })
+    assert.equal(res.status, 200)
+    const reader = res.body.getReader()
+    const first = await reader.read()
+    assert.equal(first.done, false, '应能读到第一个 chunk')
+    await reader.cancel() // 读一块后取消
+    const t0 = Date.now()
+    const res2 = await withTimeout(
+      channel.chat(cred, { body: { model: 'glm-5.3', stream: false, messages: [{ role: 'user', content: 'y' }] } }),
+      2000, '下一请求',
+    )
+    assert.equal(res2.status, 200)
+    assert.ok(Date.now() - t0 < 1500, '读一块后取消，锁也必须释放')
+  } finally { stub.restore() }
+})
+
+test('锁：Response 被直接丢弃（不读不取消）→ 硬上限兜底释放', async () => {
+  const stub = installFetch(happyRoutes())
+  try {
+    // 用小 lockHoldMs 模拟生产里的 fetchTimeoutMs+余量，快速验证「无人回调」也会释放。
+    const channel = makeTodayChannel(TODAY, { lockHoldMs: 120 })
+    const cred = { cookie: 'session_token=discard-response' }
+    const res = await channel.chat(cred, { body: { model: 'glm-5.3', stream: true, messages: [{ role: 'user', content: 'x' }] } })
+    assert.equal(res.status, 200)
+    void res // 完全不读、不 cancel —— 模拟被直接丢弃
+    await sleep2(260)
+    const t0 = Date.now()
+    const res2 = await withTimeout(
+      channel.chat(cred, { body: { model: 'glm-5.3', stream: false, messages: [{ role: 'user', content: 'y' }] } }),
+      2000, '下一请求',
+    )
+    assert.equal(res2.status, 200)
+    assert.ok(Date.now() - t0 < 1500, '丢弃 Response 后，硬上限必须释放锁')
+  } finally { stub.restore() }
+})
+
+test('锁：排队等锁期间取消 → 立即返回、不占锁', async () => {
+  const stub = installFetch(happyRoutes({
+    conversations: json({ items: [{ threadId: 'thread-1', role: 'assistant', state: 'pending', body: { parts: [] } }] }),
+  }))
+  try {
+    const channel = makeTodayChannel(TODAY, { lockHoldMs: 5000 })
+    const cred = { cookie: 'session_token=abort-while-waiting' }
+    // 第一个请求持锁（流式，不读完 → 一直占着）
+    const first = await channel.chat(cred, { body: { model: 'glm-5.3', stream: true, messages: [{ role: 'user', content: 'hold' }] } })
+    assert.equal(first.status, 200)
+    // 第二个请求排队，然后取消
+    const ac = new AbortController()
+    const t0 = Date.now()
+    const secondP = channel.chat(cred, {
+      body: { model: 'deepseek-v4.1-flash', stream: false, messages: [{ role: 'user', content: 'q' }] },
+      signal: ac.signal,
+    })
+    await sleep2(20)
+    ac.abort()
+    const second = await withTimeout(secondP, 1500, '取消的排队请求')
+    assert.ok(second.status >= 400, '被取消的排队请求应返回错误而非挂起')
+    assert.ok(Date.now() - t0 < 1200, '排队取消应立刻返回')
+    await first.body.cancel() // 释放第一把锁
+  } finally { stub.restore() }
+})
+
+test('PUT model-option 500 → 不发 /v1/messages，直接返回错误', async () => {
+  let messagesCalled = 0
+  const stub = installFetch((url, init = {}) => {
+    if (url.endsWith('/api/token')) return json({ token: 'JWT-PUT500', expiresIn: 3600 })
+    if (url.includes('/v1/pricing/model-option')) return json({ error: 'boom' }, 500)
+    if (url.includes('/v1/messages')) { messagesCalled += 1; return json({ threadId: 't-p5' }) }
+    if (url.includes('/v1/conversations/messages')) return json({ items: [] })
+    return json({}, 404)
+  })
+  try {
+    const channel = makeTodayChannel(TODAY)
+    const cred = { cookie: 'session_token=put-500' }
+    const res = await channel.chat(cred, { body: { model: 'glm-5.3', stream: false, messages: [{ role: 'user', content: 'x' }] } })
+    assert.ok(res.status >= 500, `切模型失败应返回错误状态，实际 ${res.status}`)
+    assert.equal(messagesCalled, 0, '切模型失败后绝不能继续发消息（否则回复来自旧模型却被标成请求模型）')
+    const payload = await res.json()
+    assert.match(String(payload?.error?.message), /model-option/, '错误信息应指明是切模型失败')
+  } finally { stub.restore() }
+})

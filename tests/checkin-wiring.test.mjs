@@ -22,7 +22,9 @@ const CHANNELS_WITH_CHECKIN = [
 ]
 
 /** 没有签到端点、用 inactive 桩显式表态的**已注册**渠道。 */
-const CHANNELS_INACTIVE = ['qiniu', 'marvis', 'autoclaw', 'autoclaw-cn']
+const CHANNELS_INACTIVE = [
+  'qiniu', 'marvis', 'autoclaw', 'autoclaw-cn', 'today', 'today-intl',
+]
 
 /**
  * 尚未接回注册点、但有 inactive 桩的渠道（源码里验证，不走 REGISTERED_CHANNELS）。

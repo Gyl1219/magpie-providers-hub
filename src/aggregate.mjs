@@ -1,17 +1,17 @@
-// 多供应商层：**一个插件，十四条随包供应商**（每个供应商 = 一个渠道）。
+// 多供应商层：**一个插件，十三条随包供应商**（每个供应商 = 一个渠道）。
 //
 // ## 形态：一个渠道一个供应商（v0.4.0 起）
 //
 // `makeHubPlugin(channel)` 为每个渠道造一个插件函数；`index.mjs` 每个渠道导出一个
-// ⇒ magpie 里出现十四条供应商（`hub-astudio`、`hub-accio`…），各自登录/额度/
+// ⇒ magpie 里出现十三条随包供应商（`hub-astudio`、`hub-accio`…），各自登录/额度/
 // 开关/故障转移。模型 id 由 magpie 拼成 `hub-astudio/glm-5.3`（**渠道前缀已去掉**，
 // 因为一个供应商只服务一个渠道）。
 //
 // 历史：v0.3.x 是「一个供应商 `providers-hub` 内部聚合十渠道」，模型 id 形如
 // `providers-hub/officeace/glm-5.3`。拆开的原因：magpie 的 failover / 单渠道开关
 // 都是 **provider 粒度**，聚合形态下二者都做不到（见 README「已知边界」）。
-// v0.5.0 一度只保留五条；此后按 #614 新标准陆续加回/新增，现为十四条随包
-// （另有 `hub-baizhi` 本机按需，见 index.mjs 头注）。
+// v0.5.0 一度只保留五条；此后按 #614 新标准陆续加回/新增，现为十三条随包
+// （另有 `hub-baizhi`、`hub-marvis` 本机按需，见 index.mjs 头注）。
 //
 // ## 凭据：只存 magpie 账号槽（多账号），插件侧只在内存里流转
 //
@@ -45,7 +45,6 @@ import { accioChannel } from './accio.mjs'
 import { lobsteraiChannel } from './lobsterai.mjs'
 import { magicrewChannel, magicrewIntlChannel } from './magicrew.mjs'
 import { autoclawChannel, autoclawCnChannel } from './autoclaw.mjs'
-import { marvisChannel } from './marvis.mjs'
 import { todayChannel } from './today.mjs'
 import { todayIntlChannel } from './today-intl.mjs'
 import { CHANNEL_ICONS } from './icons.mjs'
@@ -53,12 +52,14 @@ import { CHANNEL_ICONS } from './icons.mjs'
 // ── 按需加载的渠道（existsSync + 动态 import，文件不在就静默跳过）──────────
 // ⚠️ 这张表**不决定随不随包**：随包与否只看 package.json 的 `files`
 //   （真源是 tools/registry-entry.mjs 的 SHIPPED_IDS，tests/registry-doc.test.mjs 对着核）。
-//   表里现在既有随包的（qiniu / loomy / monkeycode / baizhi），也有本机私有的
-//   （lingxi 作者要求私有、marvis-private 薄壳、doubaowork / dola 未过审）。
+//   表里现在既有随包的（qiniu / loomy / monkeycode），也有本机按需的
+//   （baizhi、marvis、lingxi、marvis-private、doubaowork / dola）。
+//   marvis 暂不随包：新域名与 QQ/微信 OAuth app id 待 maintainer 确认。
 //   历史上 #652 评审要求「未过审渠道不得混进发布版本」，那条约束落在 `files` 上，
 //   所以新增渠道的流程是：先接注册点（这张表 + CHANNELS），再决定 files 里要不要。
 const lazyChannels = {
   lingxi: './lingxi.mjs',
+  marvis: './marvis.mjs',
   'marvis-private': './marvis-private.mjs',
   doubaowork: './doubaowork.mjs',
   dola: './dola.mjs',
@@ -112,8 +113,9 @@ const PROVIDER_NAME_OVERRIDES = {}
  */
 const CHANNELS = [
   astudioChannel, accioChannel, lobsteraiChannel, magicrewChannel, magicrewIntlChannel,
-  // 公开 marvis 随包发布；私有那条（marvis-private）是本机薄壳，文件不在就跳过
-  marvisChannel,
+  // 公开 marvis 暂不随包（新域名 / OAuth app id 待 maintainer 确认）；
+  // 私有那条（marvis-private）是本机薄壳，文件不在就跳过。
+  ...(lazyLoaded.marvis ? [lazyLoaded.marvis] : []),
   ...(lazyLoaded.lingxi ? [lazyLoaded.lingxi] : []),
   ...(lazyLoaded['marvis-private'] ? [lazyLoaded['marvis-private']] : []),
   ...(lazyLoaded.doubaowork ? [lazyLoaded.doubaowork] : []),
@@ -133,7 +135,7 @@ export const providerIdOf = (channel) => `${HUB_PREFIX}${channel.id}`
 export const providerNameOf = (channel) => PROVIDER_NAME_OVERRIDES[channel.id] ?? channel.displayName
 export const PROVIDER_IDS = CHANNELS.map(providerIdOf)
 
-/** registry 条目列的就是这五个（旧名，工具与文档沿用）。 */
+/** 兼容旧名：当前等于全部已注册渠道；registry 只登记其中随包的部分。 */
 export const DEFAULT_PROVIDER_IDS = PROVIDER_IDS
 
 // 供测试遍历 stub（authorize 契约测试必须覆盖每一个渠道，漏一个就会真发网络请求）
@@ -1446,7 +1448,7 @@ export const makeHubPlugin = (channel) => async (input, options = {}) => {
           label,
           async authorize() {
                   // ⚠ 把 loginMethods 条目的 `arg` 透传给渠道：多登录入口（如 marvis 的
-                  //   QQ / 微信 / 本机导入）靠它区分点了哪个；不收参的渠道忽略即可。
+                  //   QQ / 微信）靠它区分点了哪个；不收参的渠道忽略即可。
                   const started = await channel.beginLogin(openBrowser, { arg, options })
                   // 登录前的本渠道账号槽：既判「重复登录是否已过期」，也用于认领旧槽
                   // （昵称缺失时代被写成渠道显示名的那种，见 resolveAccountId）。

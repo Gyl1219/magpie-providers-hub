@@ -15,26 +15,29 @@ Magpie / OpenCode 供应商插件 —— 把 **DSH Providers Hub 里的渠道**�
 > **历史（不是现状）**：v0.5.0 曾只保留 5 条渠道，与社区 registry 已有插件重叠的五条
 > （OfficeAce、AutoClaw 国内/国际、Loomy、MiniMax 国际版）**当时从包里删除**（PR #502 审核结论）。
 > **v0.7.0 起 AutoClaw 国内/国际按 #614 新标准回归**，Loomy 也回来了；OfficeAce 与 MiniMax
-> 国际版没有回来。当前随包 14 条，见「形态」与「当前渠道」。
+> 国际版没有回来。当前随包 13 条；Marvis 源码与 QQ/微信浏览器登录保留为本机按需，见「形态」与「当前渠道」。
 
 **不依赖 DSH**，不依赖 DSH 桌面版是否运行：登录、续期（渠道支持时）、模型目录、请求转发
 全部在插件内完成。
 
-## 形态：一个插件，十四条随包供应商（+ 本机按需渠道）
+## 形态：一个插件，十三条随包供应商（+ 本机按需渠道）
 
-**装一次，Magpie 里出现十四条供应商**，一个渠道一条：
+**装一次，Magpie 里出现十三条供应商**，一个渠道一条：
 
 ```
 hub-astudio   hub-accio   hub-lobsterai   hub-magicrew   hub-magicrew-intl
-hub-marvis    hub-autoclaw   hub-autoclaw-cn   hub-loomy   hub-monkeycode
+hub-autoclaw   hub-autoclaw-cn   hub-loomy   hub-monkeycode
 hub-monkeycode-intl   hub-qiniu   hub-today   hub-today-intl
 ```
 
-另有**本机按需渠道**：`hub-baizhi`（百智云）。源码在仓库里、本机装了才加载，**不随 npm 包
-发布、也不登记进社区 registry**（#652 评审定：发布包只含 registry 所列渠道）。
+另有两条**本机按需渠道**：`hub-baizhi`（百智云）与 `hub-marvis`（腾讯 Marvis）。
+源码在仓库里、本机文件存在时才加载，**不随 npm 包发布、也不登记进社区 registry**。
+`baizhi` 按 #652 评审口径留在包外；Marvis 的新域名与 QQ/微信 OAuth app id 尚待
+maintainer 确认，先单独走后续评审。Marvis 只保留 QQ/微信隔离浏览器登录，
+不读取其它进程内存，也没有「导入本机登录态」入口。
 
 ```
-本机按需：hub-baizhi
+本机按需：hub-baizhi  hub-marvis
 ```
 
 `src/qwenwork-intl.mjs` / `src/qwenwork-intl-cosy.mjs` 的源码同样在仓库里，但**注册点尚未接回**
@@ -80,7 +83,7 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 
 ## 当前渠道
 
-**随包 14 条**（下表前 14 行）+ 1 条本机按需（`baizhi`，末行，不随包）。
+**随包 13 条**（下表前 13 行）+ 2 条本机按需（`baizhi` / `marvis`，末两行，不随包）。
 
 | 渠道 id | 供应商 id | 归属 | 登录方式 | 模型 | 续期 |
 |---|---|---|---|---|---|
@@ -89,7 +92,6 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 | `lobsterai` | `hub-lobsterai` | 有道 LobsterAI（龙虾） | 官方门户 OAuth + 本机 loopback 回调 | `/api/models/available` | ✅ 标准 refresh_token 轮换 |
 | 超级麦吉（国内） | `hub-magicrew` | 超级麦吉（letsmagic.cn） | 载体页：CDP 浏览器登录 / 手机号密码 / 粘贴 JWT | `/api/v1/flows/models` | ✅ refresh_token（⚠️ PUT 一次轮换一次）+ `mgw_` api_key 2h 自续 |
 | MagiCrew（国际） | `hub-magicrew-intl` | MagiCrew 国际版（magicrew.ai） | 同上（国际站同协议） | 同上 | ✅ 同左 |
-| `marvis` | `hub-marvis` | 腾讯 Marvis | QQ / 微信 OAuth（隔离浏览器窗口）/ 导入本机登录态 | 内置槽位（**无**远端目录端点） | ✅ `marvis_refresh_token`（⚠️ 轮换，落槽才算活） |
 | `autoclaw` | `hub-autoclaw` | AutoClaw（智谱澳龙，国际版） | 读取桌面端登录态 / 粘贴 accessToken+refreshToken | `/agent-assetmgr` + 内置快照 | ✅ refresh_token（⚠️ 一次性轮换，续期落槽） |
 | `autoclaw-cn` | `hub-autoclaw-cn` | AutoClaw（智谱澳龙，国内版） | 同上（国内站同协议） | 同上 | ✅ 同左 |
 | `loomy` | `hub-loomy` | Loomy（讯飞） | **微信扫码**（独有）/ 短信验证码 | `/api/v1/models` + 内置快照 | ❌ 无 token 续期（会话 14 天） |
@@ -99,6 +101,7 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 | `today` | `hub-today` | Today 国内站（todayai.cn） | 粘贴会话 Cookie | `/v1/pricing/status`（+ `PUT /v1/pricing/model-option`） | ❌ 无 refresh 端点（Cookie 换短命 JWT，到期重贴） |
 | `today-intl` | `hub-today-intl` | Today 国际站（today.ai） | 同上（账号与 Cookie 完全独立） | 同上 | ❌ 同左 |
 | `baizhi` | `hub-baizhi` | 百智云（BaiZhiCloud） | 粘贴 API Key（sk-…）| `/api/anthropic/v1/models`（Anthropic 协议） | ❌ 静态 Key 无续期（长期有效） |
+| `marvis` | `hub-marvis` | 腾讯 Marvis（本机按需） | QQ / 微信 OAuth（隔离浏览器窗口） | 内置槽位（**无**远端目录端点） | ✅ `marvis_refresh_token`（⚠️ 轮换，落槽才算活） |
 
 ### baizhi（百智云，**本机按需、不随包**）
 
@@ -248,9 +251,10 @@ Google 对这个自动化标记直接拒掉（`--disable-blink-features=Automati
 402，否则 magpie 不会换账号重试）。另 `tool` schema 的 `additionalProperties: {}` /
 `items: {}` 会被网关拒（分别改成 `true` / 删除）。
 
-### marvis
+### marvis（腾讯 Marvis，**本机按需、暂不随包**）
 
-腾讯 Marvis（`yybadaccess.3g.qq.com`，全仓唯一上游域名）。推理走 OpenAI 兼容的
+源码与 QQ/微信浏览器登录保留；新域名与 OAuth app id 待 maintainer 确认，
+因此当前不在 npm 包和社区 registry 中。推理走 OpenAI 兼容的
 `/v1/chat/completions`，业务（钱包 / 额度）走 `/v3/*`。四件事必须同时成立：
 
 - **两套鉴权不能混**。模型网关只认 `Ual-Access-*` 一组头、**不要**签名；`/v3/*` 要
@@ -261,8 +265,8 @@ Google 对这个自动化标记直接拒掉（`--disable-blink-features=Automati
 - **模型表是静态的**：Marvis 没有列模型的接口，注册表在客户端加密配置里。`model` 字段填的
   是**槽位名**，服务端再路由到真实模型，响应体的 `model` 回的是真实模型名 —— 所以对外 id
   是槽位、不是你看到的模型名。
-- **登录只有三条路**：QQ OAuth / 微信 OAuth（都开隔离浏览器窗口，不用你的日常浏览器）/
-  导入本机已有登录态。**没有粘贴 token 的入口**。续期走
+- **登录只有 QQ / 微信两条路**：都开隔离浏览器窗口，不用你的日常浏览器；
+  **没有粘贴 token 的入口，也不读取或导入其它进程的登录态**。续期走
   `/marvis_client_login/marvis_refresh_token`（轮换，落槽才算活）。
 
 ### qiniu（七牛云 MaaS）
@@ -370,8 +374,10 @@ today / today-intl）没有签到这回事，不用开。Accio 也没有 `checki
   国际 OAuth 本插件没有实现，需要请用社区插件。
 - **Loomy / 超级麦吉**：登录载体页、凭据续期、三档用量、签到四件事是同一套形态 —— 一个供应商里
   一次配齐，不用为每个站点各装一个包、各学一套交互。
-- **Marvis / Today 双站 / Qiniu / MonkeyCode 双站**：协议都不是 OpenAI 兼容的照抄（静态槽位表、
-  轮询式对话、`sk-` 与 AK/SK 分工、CDP 读 HttpOnly cookie），社区没有可用实现。
+- **Today 双站 / Qiniu / MonkeyCode 双站**：协议都不是 OpenAI 兼容的照抄（轮询式对话、
+  `sk-` 与 AK/SK 分工、CDP 读 HttpOnly cookie），社区没有可用实现。
+- **Marvis 暂列本机按需**：静态槽位表、`Ual-Access-*` 头与轮换 refresh 均已实现，
+  但新域名和 QQ/微信 OAuth app id 还要 maintainer 确认，不与本次随包渠道混在一起。
 
 ⚠️ hub 的 `aggregate` / `jet-hub-auto` 是**池路由**（hub 内部把请求分派给其它渠道），不是真实
 渠道，独立实现等于重写整个调度层 ⇒ **不在范围内**，那部分仍需依赖 DSH Hub 网关的桥接插件。
@@ -437,14 +443,13 @@ src/aggregate.mjs          供应商工厂：makeHubPlugin(channel)、模块级�
 src/shared.mjs             凭据存取、信封解析、到期分档
 src/login-security.mjs     loopback 登录页的同源校验（token + Origin 双判据）
 
-# 渠道（随包 14 条）
+# 渠道（随包 13 条）
 src/astudio.mjs            讯飞 AStudio（极验 + 短信 / 密码 / 微信，本地载体页）
 src/accio.mjs              Accio Work（阿里，OAuth PKCE + 工具分片合并）
 src/lobsterai.mjs          LobsterAI（有道，信封 + 裸 SSE 对话）
 src/lobsterai-import.mjs   LobsterAI 本机登录态导入（被 lobsterai.mjs 静态导入）
 src/magicrew.mjs           超级麦吉国内+国际（三段式凭据 / 积分到期分档 / 签到与新手任务）
 src/magicrew-browser.mjs   超级麦吉 CDP 浏览器登录（复用本机 Edge/Chrome 登录态）
-src/marvis.mjs             腾讯 Marvis（静态槽位表 / Ual-Access 头 / 轮换 refresh）
 src/autoclaw.mjs           AutoClaw 国内+国际（MD5 签名 / 406 白名单 / 桌面端凭据导入 / 钱包分档）
 src/loomy.mjs              Loomy（微信扫码 / 短信，会话 14 天无续期）
 src/monkeycode.mjs         MonkeyCode 国内+国际（CDP 读 HttpOnly cookie / 静态模型表）
@@ -456,6 +461,7 @@ src/today-intl.mjs         Today 国际版（today.ai，粘贴 Cookie）
 
 # 本机按需（不在 package.json 的 files 里，装了包也没有）
 src/baizhi.mjs             百智云（Anthropic 协议，粘贴 sk-）
+src/marvis.mjs             腾讯 Marvis（QQ/微信浏览器登录；静态槽位 / Ual-Access / 轮换 refresh）
 src/anthropic-bridge.mjs   Anthropic 协议适配（baizhi 用）
 src/qwenwork-intl.mjs      QwenWork 国际站（待接回注册点）
 src/qwenwork-intl-cosy.mjs QwenWork 国际站 Cosy 变体
