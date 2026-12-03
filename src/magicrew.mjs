@@ -480,16 +480,19 @@ const escAttr = esc
 
 function renderLoginPage() {
   const browsers = browserSelectOptions()
-  const browserCards = browsers.length
-    ? browsers.map((b, i) => `
-      <button class="big br" data-path="${escAttr(b.path)}" data-label="${escAttr(b.label)}" style="margin-top:10px">
-        <span class="br-label">${esc(b.label)}</span><span class="br-kind">${b.kind === 'bidi' ? 'Firefox · BiDi' : 'Chromium · CDP'}</span>
-      </button>`).join('')
-    : '<div class="hint">本机没检测到 Chrome / Edge / Brave / Firefox，可点下面「自定义路径」填一个浏览器。</div>'
+  const card = (b) => {
+    const title = b.note || (b.kind === 'bidi' ? 'WebDriver BiDi' : 'CDP')
+    const tail = b.installed ? '' : '<span class="br-miss">未安装</span>'
+    return `<button class="big br${b.installed ? '' : ' off'}" data-id="${escAttr(b.id)}"${b.installed ? '' : ' disabled'}>
+      <span class="br-label">${esc(b.label)}${tail}</span><span class="br-kind">${esc(title)}</span>
+    </button>`
+  }
+  const cdpCards = browsers.filter((b) => b.kind === 'chromium').map(card).join('')
+  const bidiCards = browsers.filter((b) => b.kind === 'bidi').map(card).join('')
   const customCard = `
   <div class="card custom" style="margin-top:14px">
     <input id="custom-exe" placeholder="浏览器 exe 路径（如 C:\\Program Files\\Mozilla Firefox\\firefox.exe）">
-    <button id="custom-go" style="background:#64748b">用自定义浏览器登录</button>
+    <button id="custom-go" style="background:#64748b">用自定义路径登录</button>
   </div>`
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -505,8 +508,12 @@ function renderLoginPage() {
   button:disabled{opacity:.5;cursor:default}
   .big{padding:14px;font-size:16px;background:#16a34a;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
   .br{grid-column:1/-1}
+  .br.off{background:#9ca3af;opacity:.55;cursor:not-allowed}
   .br-label{font-size:15px}
+  .br-miss{font-size:11px;color:#fee2e2;margin-left:8px;font-weight:normal}
   .br-kind{font-size:11px;opacity:.85}
+  .col{margin-top:12px;padding:10px 12px;border:1px solid #ddd;border-radius:10px}
+  .col h2{font-size:13px;margin:0 0 4px;color:#666}
   .err{color:#e11d48;font-size:13px;margin-top:12px;min-height:18px}
   .ok{color:#16a34a;font-size:13px;margin-top:12px}
   .hint{color:#888;font-size:12px;margin-top:8px;line-height:1.6}
@@ -517,8 +524,13 @@ function renderLoginPage() {
 <h1>登录 ${DISPLAY_NAME}</h1>
 <div class="sub">${site.web}</div>
 
-<div class="grid" role="group" aria-label="选择登录浏览器">
-  ${browserCards}
+<div class="col" role="group" aria-label="CDP 浏览器">
+  <h2>CDP 通道（Chrome 内核）</h2>
+  ${cdpCards}
+</div>
+<div class="col" role="group" aria-label="BiDi 浏览器">
+  <h2>BiDi 通道（WebDriver BiDi）</h2>
+  ${bidiCards}
 </div>
 ${customCard}
 <div class="hint">选一个浏览器 → 弹出窗口 → 在里面用微信 / 手机号 / 邮箱 / 飞书登录 → 自动接上，无需回来点任何按钮。Firefox 走 WebDriver BiDi 通路，Chrome / Edge / Brave 走 CDP。<br>选 <b>Google</b> 登录时：请点下面第二个按钮，而不是在弹出的窗口里点你的 Google 账号 —— 插件自己那个窗口里的 Google 会被 Google 拒（「此浏览器或应用可能不安全」）。</div>
@@ -550,20 +562,31 @@ const errEl = $('err')
 const err = (m) => { errEl.textContent = m }
 const okScreen = () => { document.body.innerHTML = '<h1>登录成功</h1><div class="ok">可以关闭此页面返回 magpie</div>' }
 async function post(path, body) {
-  const r = await fetch(path, { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body || {}) })
+  let r
+  try {
+    r = await fetch(path, {
+      method:'POST',
+      headers:{'content-type':'application/json'},
+      body: JSON.stringify(body || {}),
+    })
+  } catch (e) {
+    // fetch 在网络层失败（不是 HTTP 403/500）：最常见是**这个页面背后的登录服务已经退出**
+    //（换过插件、重启过 magpie、或页面开太久）。NetworkError 不会被后端捕获，必须在这里讲清楚。
+    throw new Error('连不上本地登录服务（NetworkError）—— 这个页面可能已过期。请回到 magpie 重新点一次「登录」，用新打开的页面操作，不要刷新旧页面。')
+  }
   return r.json()
 }
-// 卡片点击 → 用选中的浏览器登录
-document.querySelectorAll('button.br').forEach((btn) => {
-  btn.addEventListener('click', () => browserLogin(btn.dataset.path, btn))
+// 卡片点击 → 用选中的浏览器 id 登录（未安装的按钮是 disabled，点不到）
+document.querySelectorAll('button.br:not(.off)').forEach((btn) => {
+  btn.addEventListener('click', () => browserLogin({ id: btn.dataset.id }, btn))
 })
 $('custom-go').addEventListener('click', () => browserLogin($('custom-exe').value.trim(), $('custom-go')))
-async function browserLogin(exePath, btn) {
+async function browserLogin(which, btn) {
   btn.disabled = true
   $('google-handoff').disabled = false
   err('正在拉起浏览器…（登录成功后这里会自动跳转）')
   try {
-    const r = await post('/api/browser-login', { exePath })
+    const r = await post('/api/browser-login', { exePath: which })
     if (!r.ok) throw new Error(r.message || '浏览器登录失败')
     okScreen()
   } catch (e) { err(e.message); btn.disabled = false }
@@ -699,7 +722,10 @@ $('go-jwt').addEventListener('click', async () => {
           // ⚠ exePath 来自载体页选择器；chromium 走 CDP，Firefox 走 BiDi（分派在 launchBrowser）
           const { launchBrowser, waitForCreds, closeSession } = await import('./magicrew-browser.mjs')
           const body = await new Response(req).json().catch(() => ({}))
-          const exePath = typeof body.exePath === 'string' ? body.exePath.trim() : ''
+          // 选择器传的是 {id:'firefox'|'chrome-bidi'|...}；自定义路径传的是字符串
+          const exePath = body.exePath && typeof body.exePath === 'object'
+            ? { id: String(body.exePath.id ?? '') }
+            : typeof body.exePath === 'string' ? body.exePath.trim() : ''
           let session
           try {
             // 直接开到登录页（/login 实测 200），省得用户再找入口

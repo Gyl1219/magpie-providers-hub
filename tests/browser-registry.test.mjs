@@ -42,34 +42,45 @@ test('kindFromName：Firefox 系走 bidi，其余走 chromium', () => {
   assert.equal(registry.kindFromName('brave.exe'), 'chromium')
 })
 
-test('listBrowserOptions 只列本机真实存在的浏览器', () => {
+test('listBrowserOptions 列全部候选（含未安装），带 installed 标记', () => {
   const list = registry.listBrowserOptions()
   assert.ok(Array.isArray(list))
+  const ids = list.map((b) => b.id)
+  // 用户 12-04 定：CDP 栏 Chrome/Brave/Edge/Chromium + BiDi 栏 Firefox/Chrome-bidi 全列
+  for (const id of ['chrome', 'brave', 'edge', 'chromium', 'firefox', 'chrome-bidi']) {
+    assert.ok(ids.includes(id), `缺候选 ${id}`)
+  }
   for (const b of list) {
     assert.equal(typeof b.path, 'string')
     assert.equal(typeof b.label, 'string')
     assert.ok(b.kind === 'chromium' || b.kind === 'bidi', `kind 非法：${b.kind}`)
-    assert.equal(existsSync(b.path), true, `列了不存在的浏览器：${b.path}`)
+    assert.equal(typeof b.installed, 'boolean', `installed 应是布尔：${b.id}`)
+    if (b.installed) assert.equal(existsSync(b.path), true, `标了已安装却不存在：${b.path}`)
   }
-  // 路径不重复（同一浏览器的多个安装位只留一个）
-  const paths = list.map((b) => b.path)
-  assert.equal(new Set(paths).size, paths.length, `路径重复：${paths.join(', ')}`)
+  // 未安装的 path 是空串（不能给调用方一个不存在的路径去 spawn）
+  for (const b of list) {
+    if (!b.installed) assert.equal(b.path, '', `未安装的 ${b.id} path 应为空串，实际：${b.path}`)
+  }
+  // chrome 与 chrome-bidi 共用同一个 exe（BiDi 栏复用 Chrome 本体），这一种重复是设计
+  const paths = list.map((b) => b.path).filter(Boolean)
+  const dupes = paths.filter((p, i) => paths.indexOf(p) !== i)
+  const chromePath = list.find((b) => b.id === 'chrome').path
+  if (chromePath) {
+    assert.deepEqual([...new Set(dupes)], [chromePath],
+      `只允许 chrome/chrome-bidi 共用路径，实际重复：${dupes.join(', ')}`)
+  } else {
+    assert.deepEqual(dupes, [], 'Chrome 未安装时不该有路径重复')
+  }
 })
 
-test('listBrowserOptions：MAGICREW_BROWSER 指定时排最前', () => {
-  const dir = mkdirSync(join(tmpdir(), `dsh-hub-br-${process.pid}-${Date.now()}`), { recursive: true })
-  const fake = join(dir, 'fakebrowser.exe')
-  writeFileSync(fake, 'MZ')
-  const saved = process.env.MAGICREW_BROWSER
-  try {
-    process.env.MAGICREW_BROWSER = fake
-    const list = registry.listBrowserOptions()
-    assert.equal(list[0].path, fake, '环境变量指定的浏览器应排最前')
-  } finally {
-    if (saved === undefined) delete process.env.MAGICREW_BROWSER
-    else process.env.MAGICREW_BROWSER = saved
-    rmSync(dir, { recursive: true, force: true })
-  }
+test('listBrowserOptions：CDP/BiDi 分栏各自齐全', () => {
+  const list = registry.listBrowserOptions()
+  const cdp = list.filter((b) => b.kind === 'chromium').map((b) => b.id)
+  const bidi = list.filter((b) => b.kind === 'bidi').map((b) => b.id)
+  assert.deepEqual(cdp, ['chrome', 'brave', 'edge', 'chromium'])
+  assert.deepEqual(bidi, ['firefox', 'chrome-bidi'])
+  const cb = list.find((b) => b.id === 'chrome-bidi')
+  assert.equal(cb.adapter, 'cdp-bidi', 'Chrome-bidi 应带 cdp-bidi 适配器标记')
 })
 
 test('resolveBrowser：显式路径存在 → 原样返回；不存在 → null（不静默回退）', () => {
@@ -87,13 +98,14 @@ test('resolveBrowser：显式路径存在 → 原样返回；不存在 → null�
   }
 })
 
-test('resolveBrowser：不传路径 → 取登记表第一个', () => {
+test('resolveBrowser：不传路径 → 取第一个已安装的候选', () => {
   const list = registry.listBrowserOptions()
+  const firstInstalled = list.find((b) => b.installed)
   const got = registry.resolveBrowser(undefined)
-  if (list.length === 0) {
-    assert.equal(got, null, '一个浏览器都没有时应返回 null')
+  if (!firstInstalled) {
+    assert.equal(got, null, '一个浏览器都没装时应返回 null')
   } else {
-    assert.equal(got.path, list[0].path)
+    assert.equal(got.path, firstInstalled.path)
   }
 })
 
@@ -112,11 +124,16 @@ test('findBrowser 仍只认 Chromium 系（老调用不能被 Firefox 污染）'
   }
 })
 
-test('载体页渲染出浏览器卡片（每个本机浏览器一个按钮 + 自定义路径入口）', async () => {
+test('载体页渲染：CDP/BiDi 分栏 + 全量按钮 + 置灰 + NetworkError 提示', async () => {
   // 载体页 HTML 由 magicrew.mjs 内部渲染；这里从源码层断言契约（不拉真登录页）
   const src = await import('node:fs').then((fs) => fs.readFileSync(new URL('../src/magicrew.mjs', import.meta.url), 'utf8'))
   assert.match(src, /browserSelectOptions/, '载体页应从登记表取候选')
-  assert.match(src, /data-path=/, '每个候选应渲染成带 data-path 的按钮')
+  assert.match(src, /data-id=/, '每个候选应渲染成带 data-id 的按钮')
+  assert.match(src, /class="big br\$\{b\.installed \? '' : ' off'\}"/, '未安装的按钮应带 off 置灰类')
+  assert.match(src, /未安装/, '置灰按钮应标「未安装」')
+  assert.match(src, /CDP 浏览器/, '应有 CDP 分栏')
+  assert.match(src, /BiDi 浏览器/, '应有 BiDi 分栏')
   assert.match(src, /custom-exe/, '应提供自定义路径输入')
-  assert.match(src, /exePath/, '应把选中的路径发给后端')
+  assert.match(src, /NetworkError/, 'fetch 失败应给出明确提示（旧页面/服务已退出）')
+  assert.match(src, /exePath: which/, '应把选中的浏览器 id 发给后端')
 })

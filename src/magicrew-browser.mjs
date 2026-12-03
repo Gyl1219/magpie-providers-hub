@@ -121,10 +121,10 @@ export function isDefaultProfileBound(session) {
   return Boolean(session?.defaultProfileBound)
 }
 
-/** 找本机 Chromium 内核浏览器（兼容旧调用）。 */
+/** 找本机 Chromium 内核浏览器（兼容旧调用）。只返回**已安装**的。 */
 export function findBrowser() {
   const options = listBrowserOptions()
-  return options.find((o) => o.kind === 'chromium')?.path ?? null
+  return options.find((o) => o.kind === 'chromium' && o.installed)?.path || null
 }
 
 /**
@@ -143,9 +143,14 @@ export async function launchBrowser(exePath, url) {
   if (!browser) {
     throw new Error(
       exePath
-        ? `指定的浏览器不存在：${exePath}`
+        ? `指定的浏览器不可用：${typeof exePath === 'string' ? exePath : JSON.stringify(exePath)}（未安装或路径不存在）`
         : '本机没找到浏览器（需要 Chrome / Edge / Brave / Chromium / Firefox 之一）',
     )
+  }
+  // Chrome-bidi：CDP→BiDi 适配层（用户 12-04 指定的 BiDi 栏第二项）
+  if (browser.adapter === 'cdp-bidi') {
+    const { launchChromeBidi } = await import('./magicrew-chrome-bidi.mjs')
+    return launchChromeBidi(url, browser.path)
   }
   // Firefox 走 BiDi 通路（FF 161 起 CDP 已删除）
   if (browser.kind === 'bidi') {
@@ -356,6 +361,10 @@ export async function waitForCreds(session, hostFragment, opts = {}) {
 export async function closeSession(session) {
   if (!session) return
   if (session.defaultProfileBound) return
+  if (session.adapter === 'cdp-bidi') {
+    const { closeChromeBidi } = await import('./magicrew-chrome-bidi.mjs')
+    return closeChromeBidi(session)
+  }
   if (session.kind === 'bidi') {
     const { closeSession: bidiClose } = await import('./magicrew-bidi.mjs')
     return bidiClose(session)

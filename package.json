@@ -27,6 +27,7 @@
     "src/login-security.mjs",
     "src/magicrew-browser.mjs",
     "src/magicrew-bidi.mjs",
+    "src/magicrew-chrome-bidi.mjs",
     "src/magicrew.mjs",
     "src/shared.mjs",
     "tests/autoclaw.test.mjs",
