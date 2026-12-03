@@ -1,16 +1,17 @@
-// 多供应商层：**一个插件，五条供应商**（每个供应商 = 一个渠道）。
+// 多供应商层：**一个插件，十四条随包供应商**（每个供应商 = 一个渠道）。
 //
 // ## 形态：一个渠道一个供应商（v0.4.0 起）
 //
-// `makeHubPlugin(channel)` 为每个渠道造一个插件函数；`index.mjs` 导出五个
-// ⇒ magpie 里出现五条供应商（`hub-astudio`、`hub-accio`…），各自登录/额度/
+// `makeHubPlugin(channel)` 为每个渠道造一个插件函数；`index.mjs` 每个渠道导出一个
+// ⇒ magpie 里出现十四条供应商（`hub-astudio`、`hub-accio`…），各自登录/额度/
 // 开关/故障转移。模型 id 由 magpie 拼成 `hub-astudio/glm-5.3`（**渠道前缀已去掉**，
 // 因为一个供应商只服务一个渠道）。
 //
 // 历史：v0.3.x 是「一个供应商 `providers-hub` 内部聚合十渠道」，模型 id 形如
 // `providers-hub/officeace/glm-5.3`。拆开的原因：magpie 的 failover / 单渠道开关
 // 都是 **provider 粒度**，聚合形态下二者都做不到（见 README「已知边界」）。
-// v0.5.0 起只保留五条：与社区 registry 现有插件重叠的五条已从包里删除，见 index.mjs 头注。
+// v0.5.0 一度只保留五条；此后按 #614 新标准陆续加回/新增，现为十四条随包
+// （另有 `hub-baizhi` 本机按需，见 index.mjs 头注）。
 //
 // ## 凭据：只存 magpie 账号槽（多账号），插件侧只在内存里流转
 //
@@ -49,11 +50,13 @@ import { todayChannel } from './today.mjs'
 import { todayIntlChannel } from './today-intl.mjs'
 import { CHANNEL_ICONS } from './icons.mjs'
 
-// ── 按需加载的渠道（发布包里没有对应文件，本机有才加载）────────────────
-// ⚠️ v0.9.1 起只随包发布 registry 已登记（或已过审差别）的渠道：
-//   lingxi（作者要求私有）、doubaowork / dola / qiniu / loomy / monkeycode
-//   （尚未各自过审，等独立 PR —— #652 评审：未过审渠道不得混进发布版本）。
-//   加载模式：existsSync + 动态 import，文件不在就静默跳过，不拖垮插件。
+// ── 按需加载的渠道（existsSync + 动态 import，文件不在就静默跳过）──────────
+// ⚠️ 这张表**不决定随不随包**：随包与否只看 package.json 的 `files`
+//   （真源是 tools/registry-entry.mjs 的 SHIPPED_IDS，tests/registry-doc.test.mjs 对着核）。
+//   表里现在既有随包的（qiniu / loomy / monkeycode / baizhi），也有本机私有的
+//   （lingxi 作者要求私有、marvis-private 薄壳、doubaowork / dola 未过审）。
+//   历史上 #652 评审要求「未过审渠道不得混进发布版本」，那条约束落在 `files` 上，
+//   所以新增渠道的流程是：先接注册点（这张表 + CHANNELS），再决定 files 里要不要。
 const lazyChannels = {
   lingxi: './lingxi.mjs',
   'marvis-private': './marvis-private.mjs',
@@ -88,17 +91,19 @@ const LEGACY_PROVIDER = 'providers-hub'
 /** 新供应商 id 前缀：`hub-<渠道 id>`。⚠️ ASCII、发布后不可改（登录态/模型名按它认领）。 */
 const HUB_PREFIX = 'hub-'
 
-/** 渠道显示名的覆盖（当前五条都用渠道自己的 displayName，保留机制备用）。 */
+/** 渠道显示名的覆盖（目前都用渠道自己的 displayName，保留机制备用）。 */
 const PROVIDER_NAME_OVERRIDES = {}
 
 /**
  * 所有注册进来的渠道。
  *
- * ⚠️ 与社区 registry 现有插件重叠的五条（OfficeAce / AutoClaw 国内+国际 /
- *    Loomy / MiniMax 国际版）已在 v0.5.0 **从包里删除**（PR #502 审核意见）。
- *    删代码而不只是「不注册」的两个理由：它们各自带着与本插件无关的敏感能力
- *    （AutoClaw 的 DPAPI 解密他人凭据、MiniMax 国际版的 XFF 伪造），留着就是
- *    给审核和使用者添加风险面。老用户改装对应的社区插件即可，README 有指引。
+ * ⚠️ v0.5.0 曾把与社区 registry 插件重叠的五条（OfficeAce / AutoClaw 国内+国际 /
+ *    Loomy / MiniMax 国际版）**从包里删除**（PR #502 审核意见）。删代码而不只是
+ *    「不注册」的理由：它们各自带着与本插件无关的敏感能力（AutoClaw 的 DPAPI
+ *    解密他人凭据、MiniMax 国际版的 XFF 伪造），留着就是给审核和使用者添加风险面。
+ *    此后按 issue #614 的新标准（「社区没做过，或做过但没把坑修对」）陆续回归：
+ *    AutoClaw 国内+国际与 Loomy 已加回，OfficeAce 与 MiniMax 国际版没有回来。
+ *    当前随包条数以 tools/registry-entry.mjs 的 SHIPPED_IDS 为准。
  *
  * `qiniu` 是唯一一条**来自他人 PR 的移植**：社区 PR #374（lakegan/opencode-qiniu-auth）
  * 由作者于 2026-11-01 以「Superseded by magpie-providers-hub (hub-qiniu)」关闭并授权

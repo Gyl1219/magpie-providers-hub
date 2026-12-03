@@ -5,22 +5,17 @@
 //   来自原项目：账号渠道、EAC 授权流程、本地服务与管理界面。
 //   本仓库新增：Magpie 供应商接口、浏览器管理入口、兼容测试。
 //
-// **一个插件，五条供应商**（v0.5.0）：每个渠道是 magpie 里一条独立供应商
+// **一个插件，十四条随包供应商**：每个渠道是 magpie 里一条独立供应商
 // （`hub-astudio`、`hub-accio`…），各自登录 / 额度 / 开关 / 故障转移。
 // 模型 id 由 magpie 拼成 `hub-astudio/glm-5.3`（渠道前缀不再出现在我们返回的目录里）。
 //
-// ## 为什么只有五条
+// ## 为什么是这些渠道
 //
-// 与社区 registry 里已有插件重叠的五条（OfficeAce / AutoClaw 国内+国际 / Loomy /
-// MiniMax 国际版）**已从本包删除**（PR #502 审核结论）：
-//   · 一个订阅两个入口会让用户搞不清装哪个；
-//   · 它们各自带着与本插件无关的敏感能力（AutoClaw 的 DPAPI 解密他人凭据、
-//     MiniMax 国际版的 XFF 伪造绕地区限制）。
-// 老用户改装对应社区插件即可（officeace-auth / opencode-autoclaw-auth /
-// opencode-loomy-auth / opencode-minimax-auth），登录态需重新走一遍。
-//
-// 保留的五条：AStudio（讯飞）、Accio（阿里）、LobsterAI（有道）、
-//             超级麦吉 MagiCrew 国内 / 国际 —— 全部是各厂商正牌登录流程。
+// 选型判据是「社区 / ofm 没有的，或者有实现但真机协议坑没修对的」，不是「社区没做过」。
+// v0.5.0 曾按旧判据删掉 OfficeAce / AutoClaw 国内+国际 / Loomy / MiniMax 国际版
+// （PR #502 审核结论：一个订阅两个入口 + 各自带着与本插件无关的敏感能力）；
+// v0.7.0 起 AutoClaw 与 Loomy 按 #614 新标准回来，OfficeAce 与 MiniMax 国际版没有回来
+// —— 需要请用社区插件（officeace-auth / opencode-minimax-auth）。
 //
 // ## 入口模块的铁律
 //

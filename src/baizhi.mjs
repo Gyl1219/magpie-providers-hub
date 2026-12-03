@@ -298,7 +298,7 @@ function errorResponse(status, upstreamKind, upstreamMessage) {
   )
 }
 
-/** SSE 流包装（minimaxintl 同款）：桥的 OpenAI 块 → `data:` 帧 Response。 */
+/** SSE 流包装（沿用已删除的 minimaxintl 渠道写法）：桥的 OpenAI 块 → `data:` 帧 Response。 */
 function sseResponse(generator) {
   const encoder = new TextEncoder()
   const iterator = generator[Symbol.asyncIterator]()

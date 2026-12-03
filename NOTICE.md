@@ -12,37 +12,53 @@
 
 ## 本仓库做了什么
 
-把原项目（DSH Providers Hub）里 **Magpie 社区与 Our Free Model（ofm）都没有的渠道**
-适配为 **Magpie / OpenCode 供应商插件**。
+把原项目（DSH Providers Hub）里的渠道适配为 **Magpie / OpenCode 供应商插件** —— 只挑社区与
+Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的（判据见 README「为什么做这些」）。
 
 **不依赖 DSH**，不依赖 DSH 桌面版是否运行：登录、续期（渠道支持时）、模型目录、请求转发
-全部在插件内完成。它不包含原项目的源码，也不读取原项目的凭据库；各渠道凭据存在
-Magpie 配置目录下（`~/.config/magpie/<channel>-credential.json`），每渠道一份。
+全部在插件内完成。它不包含原项目的源码，也不读取原项目的凭据库；各渠道凭据由 **magpie 自己
+的账号槽**保存（每渠道可登多个账号），本插件**不往 `~/.config/magpie/` 写任何凭据文件**。
 
 ## 渠道与协议来源
 
 协议细节来自对**公开 Web 端点**的实测观察（请求路径、参数、响应结构），
 不是逆向任何客户端二进制，也不分发任何第三方代码。
 
+随包 14 条渠道的协议来源与推理端点（端点按源码实际，`{…}` 表示运行时拼的基址）：
+
 | 渠道 | 归属 | 登录 | 推理端点 |
 |---|---|---|---|
-| `officeace` | 华为云 AgentArts | 华为云 OAuth（PKCE + DPoP + 云侧轮询） | `{maas}/v2/chat/completions`（Basic） |
-| `astudio` | 讯飞 AstronStudio | 本地载体页（极验 + 短信 / 密码 / 微信） | `{maas}/model-gateway/v1/chat/completions`（Bearer） |
-| `minimaxintl` | MiniMax Code 国际版 | OAuth 设备码 + PKCE（官方客户端同款，client `mcode-public`） | `{api}/mavis/api/v1/llm/v1/messages`（Anthropic，Bearer） |
-| `accio` | Accio Work（阿里） | OAuth PKCE + 本地 loopback 回调（client `accio-work`，公开客户端无 secret） | `{gateway}/api/adk/llm/generateContent`（Gemini 风格，token 在 body） |
+| `astudio` | 讯飞 AstronStudio | 本地载体页（极验 + 短信 / 密码 / 微信） | `astronstudio-api-volces-prod.xf-yun.com/model-gateway/v1/chat/completions`（Bearer） |
+| `accio` | Accio Work（阿里） | OAuth PKCE + 本地 loopback 回调（公开客户端无 secret） | `{gateway}/api/adk/llm/generateContent`（Gemini 风格，token 在 body） |
+| `lobsterai` | 有道 LobsterAI | 官方门户 OAuth + 本机 loopback 回调 | `{server}/api/proxy/v1/chat/completions`（裸 SSE，不套信封） |
+| `magicrew` / `magicrew-intl` | 超级麦吉（国内 / 国际） | 载体页：CDP 浏览器登录 / 手机号密码 / 粘贴 JWT | `{host}/v1/chat/completions`（Bearer `mgw_` api_key） |
+| `marvis` | 腾讯 Marvis | QQ / 微信 OAuth（隔离窗口）/ 导入本机登录态 | `yybadaccess.3g.qq.com/v1/chat/completions`（`Ual-Access-*` 头，无签名） |
+| `autoclaw` / `autoclaw-cn` | 智谱 AutoClaw（国际 / 国内） | 桌面端凭据导入 / 粘贴 accessToken+refreshToken | `{gateway}/autoclaw-proxy/proxy/autoclaw/chat/completions` |
+| `loomy` | 讯飞 Loomy | 微信扫码 / 手机短信 | `loomyad.xunfei.cn/api/v1/chat/completions`（Bearer + token 双头） |
+| `monkeycode` / `monkeycode-intl` | MonkeyCode（国内 / 国际） | CDP 读 HttpOnly cookie / 粘贴 Key + 签名密钥 | `{gateway}/v1/messages`（Anthropic Messages，SSE） |
+| `qiniu` | 七牛云 MaaS | 粘贴 `sk-`（可选 AK/SK 读用量） | `{base}/chat/completions`（OpenAI 兼容，Bearer） |
+| `today` / `today-intl` | Today（国内 / 国际） | 粘贴会话 Cookie | `{apiBase}/v1/messages` + 轮询（**非** OpenAI 兼容，见下） |
 
-MiniMax 渠道的协议事实（端点、OAuth 常量、设备码形态、307 地理分流行为、思考档位语义）
-来自官方开源客户端 `MiniMax-AI/minimax-code` 与公开端点的真机实测对照（与 DSH 上游
-`iJetLi/dsh-providers-hub` 的记录一致）。
+本机按需、不随包发布的 `hub-baizhi`（百智云）：`ai-models.app.baizhi.cloud/api/anthropic/v1/messages`，
+Anthropic 协议（`x-api-key` + `anthropic-version: 2023-06-01`），由 `src/anthropic-bridge.mjs` 转成
+OpenAI 形态。
 
 各渠道的商标与产品名称归各自权利人所有。本插件只是让用户在 Magpie 里使用
 **自己的账号**访问这些服务 —— 不绕过任何付费墙、不共享任何账号、不代理他人流量。
 
 ## 与 ofm 的关系
 
-本插件**只做 ofm 没有的渠道**。ofm（`magpie-our-free-model`）已覆盖 13 个渠道
-（CodeArts、WorkBuddy 国内/国际、LobsterAI、Qoder 国内/国际、TRAE、Cline、Loomy、
-Raccoon、MiniMax Code、ZCode、Gemini），故这些**不在**本插件内 —— 重复实现没有价值。
+ofm（`magpie-our-free-model`）覆盖的渠道（CodeArts、WorkBuddy 国内/国际、Qoder 国内/国际、
+TRAE、Cline、Raccoon、MiniMax Code、ZCode、Gemini 等）本插件**不重复实现** —— 重复实现
+没有价值。
+
+有重叠但仍在的范围只有三类，理由都写在 README「为什么做这些」：
+
+- **有社区实现、但真机协议坑没修对的**（LobsterAI、超级麦吉、Loomy、AutoClaw 国内/国际）：
+  差异是可验证的（凭据导入、三档用量、签到、审计修复项），不是「再写一遍」；
+- **社区至今没有的**（AStudio、Accio、Marvis、Today 双站、Qiniu、MonkeyCode 双站）；
+- **v0.5.0 删掉、后来按 #614 新标准回来的**（AutoClaw、Loomy）—— 删掉的那两条
+  （OfficeAce、MiniMax 国际版）**没有回来**，请用社区插件。
 
 ## 无法独立实现的部分
 
@@ -52,10 +68,9 @@ Raccoon、MiniMax Code、ZCode、Gemini），故这些**不在**本插件内 —
 
 ## 第三方组件
 
-- 极验（Geetest）：登录页加载**官方** `https://static.geetest.com/static/js/gt.0.4.9.js`。
+- 极验（Geetest）：登录页加载**官方** `https://static.geetest.com/static/tools/gt.js`。
   本插件**不破解、不模拟**滑块，只把官方回调给出的 `challenge` / `validate` / `seccode`
   原样提交给账号后端。
-- 华为云 APIG 签名（SDK-HMAC-SHA256）：按公开的签名规则本地实现。
 
 ### 七牛云渠道（`hub-qiniu`）— 移植自 lakegan/opencode-qiniu-auth
 
@@ -64,7 +79,8 @@ Raccoon、MiniMax Code、ZCode、Gemini），故这些**不在**本插件内 —
 - **授权**：该 PR 于 2026-11-01 由作者 lakegan 本人以「Superseded by
   magpie-providers-hub (hub-qiniu)」关闭，并明确授权按 MIT 复用、署名引用
   `lakegan/opencode-qiniu-auth`、保留 LICENSE 原文（原文见
-  [LICENSES/opencode-qiniu-auth-MIT.txt（仓库内文件；qiniu 渠道自 0.7.2 起不随包发布，待独立 PR）](./LICENSES/opencode-qiniu-auth-MIT.txt（仓库内文件；qiniu 渠道自 0.7.2 起不随包发布，待独立 PR）)）。
+  [LICENSES/opencode-qiniu-auth-MIT.txt](./LICENSES/opencode-qiniu-auth-MIT.txt)，
+  该文件随包发布 —— qiniu 自 0.12.0 起随包）。
 - **移植范围**：模型命名 / 能力位启发式 / 排序（上游 `lib/models.mjs`）、目录快照
   （`lib/catalog.mjs`）、AK/SK 签名（`lib/sign.mjs`）、今日用量口径（`lib/usage.mjs`）。
 - **本仓库新增**：magpie「一渠道一供应商」形态下的粘贴型登录（`apiAuth` + 可选 AK/SK 问项）、
@@ -83,8 +99,8 @@ Raccoon、MiniMax Code、ZCode、Gemini），故这些**不在**本插件内 —
 - **与上游的差异**：
   - 上游 `provider-registry` 要求 id 纯小写字母（国际版叫 `todayintl`）；本仓库 id 允许连字符，
     国际版用 `today-intl`（→ 供应商 `hub-today-intl`）。
-  - 上游提供邮箱 OTP 登录（仅国际版）；本仓库统一走**粘贴会话 Cookie**（与本仓 qiniu / 灵犀
-    的 `apiAuth` 形态一致），没有起浏览器或 OTP 流程。
+  - 上游提供邮箱 OTP 登录（仅国际版）；本仓库统一走**粘贴会话 Cookie**（与本仓 qiniu 的
+    `sk-`、baizhi 的 `x-api-key` 同为「粘贴一段凭据」形态），没有起浏览器或 OTP 流程。
 - **能力边界（务必知悉）**：
   - **不支持工具调用**：渠道通过 `PUT /v1/pricing/model-option` + 单条 `/v1/messages` 承载文本，
     请求里的 `tools` / `tool_calls` / `role:'tool'` 一律丢弃，目录中每个模型都声明

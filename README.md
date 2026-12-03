@@ -12,30 +12,33 @@
 
 Magpie / OpenCode 供应商插件 —— 把 **DSH Providers Hub 里的渠道**做成**独立实现**。
 
-> **v0.5.0 只保留 5 条渠道**：与社区 registry 里已有插件重叠的五条（OfficeAce、
-> AutoClaw 国内/国际、Loomy、MiniMax 国际版）**已从包里删除**（PR #502 审核结论）。
-> **v0.7.0 起 AutoClaw 国内/国际回归**：按 #614 新标准写明与 `opencode-autoclaw-auth`
-> 的差别后重新实现（见「AutoClaw」一节）。
+> **历史（不是现状）**：v0.5.0 曾只保留 5 条渠道，与社区 registry 已有插件重叠的五条
+> （OfficeAce、AutoClaw 国内/国际、Loomy、MiniMax 国际版）**当时从包里删除**（PR #502 审核结论）。
+> **v0.7.0 起 AutoClaw 国内/国际按 #614 新标准回归**，Loomy 也回来了；OfficeAce 与 MiniMax
+> 国际版没有回来。当前随包 14 条，见「形态」与「当前渠道」。
 
 **不依赖 DSH**，不依赖 DSH 桌面版是否运行：登录、续期（渠道支持时）、模型目录、请求转发
 全部在插件内完成。
 
-## 形态：一个插件，十一条随包供应商（+ 本机按需渠道）
+## 形态：一个插件，十四条随包供应商（+ 本机按需渠道）
 
-**装一次，Magpie 里出现十一条供应商**，一个渠道一条：
+**装一次，Magpie 里出现十四条供应商**，一个渠道一条：
 
 ```
-hub-astudio   hub-accio   hub-lobsterai   hub-magicrew   hub-magicrew-intl   hub-autoclaw   hub-autoclaw-cn
-hub-loomy   hub-monkeycode   hub-monkeycode-intl   hub-qiniu
+hub-astudio   hub-accio   hub-lobsterai   hub-magicrew   hub-magicrew-intl
+hub-marvis    hub-autoclaw   hub-autoclaw-cn   hub-loomy   hub-monkeycode
+hub-monkeycode-intl   hub-qiniu   hub-today   hub-today-intl
 ```
 
-另有**本机按需渠道**（灵犀 / 豆包工作 / Dola / 百智云）：源码在仓库里、本机存在
-才会加载，**不随 npm 包发布、未登记进 registry**（#652 评审定：发布包只含 registry
-所列渠道）。七牛云自 v0.12.0 起随包并登记（#772）。
+另有**本机按需渠道**：`hub-baizhi`（百智云）。源码在仓库里、本机装了才加载，**不随 npm 包
+发布、也不登记进社区 registry**（#652 评审定：发布包只含 registry 所列渠道）。
+
 ```
-本机按需：hub-lingxi   hub-doubaowork   hub-dola   hub-qiniu
-待审：     hub-loomy   hub-monkeycode   hub-monkeycode-intl
+本机按需：hub-baizhi
 ```
+
+`src/qwenwork-intl.mjs` / `src/qwenwork-intl-cosy.mjs` 的源码同样在仓库里，但**注册点尚未接回**
+（`aggregate.mjs` 的 `PROVIDER_IDS` 里没有它），所以当前不会出现在 Magpie 里。
 
 - 一个 git 仓库 / 一个 npm 包 / 一条安装命令 —— provider id 不是包，插件包可以注册任意多个
   （社区 `opencode-trae-auth` 一个包两个供应商、`opencode-qoder-auth` 一个包四个，同理）；
@@ -44,20 +47,20 @@ hub-loomy   hub-monkeycode   hub-monkeycode-intl   hub-qiniu
   `hub-accio` 的账号）；
 - 模型 id 由 magpie 拼成 `hub-astudio/spark-x`（目录里我们返回的是裸模型名 `spark-x`）。
 
-> **从 0.4.x 升级（重要）**：包里删掉了 OfficeAce / Loomy /
+> **从 0.4.x 升级到 0.5.0（历史）**：包里删掉了 OfficeAce / Loomy /
 > MiniMax 国际版 三条渠道的代码（原因见下节）。这些供应商会从 Magpie 里消失，
 > **改装对应的社区插件即可**：
 > - OfficeAce → `officeace-auth`
-> - Loomy → `opencode-loomy-auth`
+> - Loomy → `opencode-loomy-auth`（**本插件后续版本已重新提供 Loomy**）
 > - MiniMax Code 国际版 → `opencode-minimax-auth`
 > - AutoClaw（国内/国际）→ **v0.7.0 起本插件重新提供**（新实现，见「AutoClaw」一节），
 >   也可继续用社区 `opencode-autoclaw-auth`，两者差别见下。
 >
-> 剩下的五条（astudio / accio / lobsterai / magicrew×2）**登录态不受影响**。
+> 当时剩下的五条（astudio / accio / lobsterai / magicrew×2）**登录态不受影响**。
 > 另外：插件已不再往 `~/.config/magpie/` 写任何凭据文件，旧的
 > `<渠道>-credential.json` 可以手工删掉。
 
-## 为什么删掉那五条
+## 为什么 v0.5.0 删掉那五条（历史）
 
 PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立：
 
@@ -77,6 +80,8 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 
 ## 当前渠道
 
+**随包 14 条**（下表前 14 行）+ 1 条本机按需（`baizhi`，末行，不随包）。
+
 | 渠道 id | 供应商 id | 归属 | 登录方式 | 模型 | 续期 |
 |---|---|---|---|---|---|
 | `astudio` | `hub-astudio` | 讯飞 AstronStudio | 本地载体页（极验 + 短信 / 密码 / 微信） | `/api/v1/model-manager/models` | ❌ 不支持（会话一年，不滑动） |
@@ -84,9 +89,15 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 | `lobsterai` | `hub-lobsterai` | 有道 LobsterAI（龙虾） | 官方门户 OAuth + 本机 loopback 回调 | `/api/models/available` | ✅ 标准 refresh_token 轮换 |
 | 超级麦吉（国内） | `hub-magicrew` | 超级麦吉（letsmagic.cn） | 载体页：CDP 浏览器登录 / 手机号密码 / 粘贴 JWT | `/api/v1/flows/models` | ✅ refresh_token（⚠️ PUT 一次轮换一次）+ `mgw_` api_key 2h 自续 |
 | MagiCrew（国际） | `hub-magicrew-intl` | MagiCrew 国际版（magicrew.ai） | 同上（国际站同协议） | 同上 | ✅ 同左 |
+| `marvis` | `hub-marvis` | 腾讯 Marvis | QQ / 微信 OAuth（隔离浏览器窗口）/ 导入本机登录态 | 内置槽位（**无**远端目录端点） | ✅ `marvis_refresh_token`（⚠️ 轮换，落槽才算活） |
 | `autoclaw` | `hub-autoclaw` | AutoClaw（智谱澳龙，国际版） | 读取桌面端登录态 / 粘贴 accessToken+refreshToken | `/agent-assetmgr` + 内置快照 | ✅ refresh_token（⚠️ 一次性轮换，续期落槽） |
 | `autoclaw-cn` | `hub-autoclaw-cn` | AutoClaw（智谱澳龙，国内版） | 同上（国内站同协议） | 同上 | ✅ 同左 |
 | `loomy` | `hub-loomy` | Loomy（讯飞） | **微信扫码**（独有）/ 短信验证码 | `/api/v1/models` + 内置快照 | ❌ 无 token 续期（会话 14 天） |
+| `monkeycode` | `hub-monkeycode` | MonkeyCode 国内站 | 浏览器登录（CDP 读 HttpOnly cookie）/ 粘贴 Key + 签名密钥 | 内置常量（`GET /v1/models` 实测 405） | ❌ 无 refresh（网关 Key 长期静态） |
+| `monkeycode-intl` | `hub-monkeycode-intl` | MonkeyCode 国际站 | 同上（国际站同构，上游未真机验证） | 同上 | ❌ 同左 |
+| `qiniu` | `hub-qiniu` | 七牛云 MaaS（Modelink） | 粘贴 API Key（`sk-`）+ 可选 AK/SK（读用量） | `{base}/models`（可匿名读） | ❌ 静态 Key 无续期 |
+| `today` | `hub-today` | Today 国内站（todayai.cn） | 粘贴会话 Cookie | `/v1/pricing/status`（+ `PUT /v1/pricing/model-option`） | ❌ 无 refresh 端点（Cookie 换短命 JWT，到期重贴） |
+| `today-intl` | `hub-today-intl` | Today 国际站（today.ai） | 同上（账号与 Cookie 完全独立） | 同上 | ❌ 同左 |
 | `baizhi` | `hub-baizhi` | 百智云（BaiZhiCloud） | 粘贴 API Key（sk-…）| `/api/anthropic/v1/models`（Anthropic 协议） | ❌ 静态 Key 无续期（长期有效） |
 
 ### baizhi（百智云，**本机按需、不随包**）
@@ -237,6 +248,68 @@ Google 对这个自动化标记直接拒掉（`--disable-blink-features=Automati
 402，否则 magpie 不会换账号重试）。另 `tool` schema 的 `additionalProperties: {}` /
 `items: {}` 会被网关拒（分别改成 `true` / 删除）。
 
+### marvis
+
+腾讯 Marvis（`yybadaccess.3g.qq.com`，全仓唯一上游域名）。推理走 OpenAI 兼容的
+`/v1/chat/completions`，业务（钱包 / 额度）走 `/v3/*`。四件事必须同时成立：
+
+- **两套鉴权不能混**。模型网关只认 `Ual-Access-*` 一组头、**不要**签名；`/v3/*` 要
+  `md5(query + timestamp + accessKey + nonce)`。把签名头加到模型网关，会从 403 风控变成
+  401 登录态过期（实测），看起来像「登录掉了」，实际是头加错了。
+- **UA 必须是 `AsyncOpenAI/Python 2.32.0`**（Marvis agent 自己的 UA）。换浏览器 UA 或
+  magpie 的 UA 一律被拦，回 `4100404`。
+- **模型表是静态的**：Marvis 没有列模型的接口，注册表在客户端加密配置里。`model` 字段填的
+  是**槽位名**，服务端再路由到真实模型，响应体的 `model` 回的是真实模型名 —— 所以对外 id
+  是槽位、不是你看到的模型名。
+- **登录只有三条路**：QQ OAuth / 微信 OAuth（都开隔离浏览器窗口，不用你的日常浏览器）/
+  导入本机已有登录态。**没有粘贴 token 的入口**。续期走
+  `/marvis_client_login/marvis_refresh_token`（轮换，落槽才算活）。
+
+### qiniu（七牛云 MaaS）
+
+移植自 [lakegan/opencode-qiniu-auth](https://github.com/lakegan/opencode-qiniu-auth)（MIT，
+授权原文见 `LICENSES/opencode-qiniu-auth-MIT.txt`）。
+
+- **两种凭据分工**：控制台 API Key（`sk-`，走 Bearer）只用来调模型；查「今日已用」另需
+  AK/SK —— 这对密钥权限极高，只送给用量接口，**绝不复用去调模型**。不填 AK/SK 也能用，只是
+  读不到用量。
+- 协议是 OpenAI 兼容的 `{base}/chat/completions`，默认接入点 `https://api.qnaigc.com/v1`；
+  目录是 `{base}/models`（可匿名读）。
+- ⚠️ **模型 id 带斜杠**（`deepseek/deepseek-v4-pro`），而聚合层的 `resolve()` 只取最后一段
+  ⇒ 目录 key 用去前缀的短名，`chat` 收到短名再还原成完整 id 发出去。
+
+### today / today-intl（Today 国内站 / 国际站）
+
+**两条 id 必须分开**（`hub-today` / `hub-today-intl`）：国内 `todayai.cn` 与国际 `today.ai`
+的账号体系、Cookie、套餐配额互不通用，合并成一条会让两站模型目录串台（目录在宿主按
+provider id 各缓存一份）。
+
+**协议不是 OpenAI 兼容，也没有 SSE**：
+
+```
+Cookie → POST {appBase}/api/token {audience: apiBase, expiresIn: 3600} → JWT
+切模型   PUT  {apiBase}/v1/pricing/model-option {optionId}
+发消息   POST {apiBase}/v1/messages {content, messageType:'text', clientMessageId, channel:'main'}
+收回复   GET  {apiBase}/v1/conversations/messages?isMainChat=true&limit=10   轮询到 completed
+```
+
+所以 `chat()` 是**轮询式**的：先发消息，再轮询增量文本，最后按宿主需要合成 OpenAI 的
+JSON（非流式）或 SSE chunk 流（流式）。JWT 在进程内缓存（key = productId + Cookie 哈希，
+到期前 60 秒刷新，401/403 强刷一次），**不落槽**；Cookie 本身失效就只能重新登录。
+
+**三条能力边界**（`NOTICE.md` 有完整版，这里是要点）：
+
+- **不支持工具调用**。请求里的 `tools` / `tool_calls` / `role:'tool'` 一律丢弃，目录里每个
+  模型都声明 `tool_call: false` —— 声明 true 会让宿主任发工具，而工具永远到不了上游，结果
+  被静默吞掉，比报错更难查。
+- **每次请求都写进你自己的 Today 主对话**（`channel:'main'`、`isMainChat=true`），可能进
+  Today 的「记忆」。
+- **同一账号同一时刻只有一个当前模型**：插件对「切模型 → 发消息 → 收回复」串行化，并发请求
+  排队等锁。
+
+登录是**粘贴会话 Cookie**（与 qiniu / baizhi 同为「粘贴一段凭据」，不起浏览器），不做邮箱 OTP
+（国际站上游有 OTP，本仓没实现）。没有 refresh 端点：`refresh()` 直接抛，JWT 靠 Cookie 现换。
+
 ## 安装与使用
 
 ```bash
@@ -276,29 +349,32 @@ magpie 设置 → 插件 → 本渠道 → 自动签到（pluginCheckins）
 
 本插件**不会**绕过这个开关偷偷签到（签到会产生真实积分、也算用户的账号行为，该由用户决定）。
 想知道某个渠道是否需要签到：对照上面「当前渠道」里各节是否写了签到端点；
-`checkin: () => ({ outcome: 'inactive' })` 的渠道（qiniu / marvis / autoclaw / qwenwork-intl）
-没有签到这回事，不用开。
+`checkin: () => ({ outcome: 'inactive' })` 的渠道（qiniu / marvis / autoclaw / autoclaw-cn /
+today / today-intl）没有签到这回事，不用开。Accio 也没有 `checkin` 键 —— 它的每日 200 积分
+由登录本身触发，不需要签。
 
 ## 为什么做这些
 
-选型原则：**只做社区 / ofm 还没有的渠道**，重复实现没有价值（这也是 v0.5.0 删掉
-OfficeAce / AutoClaw / Loomy / MiniMax 国际版的原因 —— 社区插件已经覆盖了）。
+选型原则：**只做社区 / ofm 还没有的，或者已有覆盖但真机协议坑没人修对的**。重复实现本身
+没有价值，收进来的每一条都得有「不自己踩一遍就通不了」的东西。
 
-保留的五条里：AStudio 与 Accio 是 magpie 社区至今没有的实现；LobsterAI 与
-MagiCrew（国内/国际）有社区包但这里保留了各自修过的真机坑（见下节各渠道小节）。
+判断标准变过一次：v0.5.0 按「社区已覆盖」删掉过 OfficeAce / MiniMax 国际版，后来又按
+「有真机坑、社区跟进慢」把 AutoClaw 国内/国际、Loomy 收了回来 —— 从「有没有人做过」变成
+了「做过的人有没有把坑修对」。
 
-**AutoClaw 国内/国际**是后来应需求加入的（虽与社区插件覆盖重叠）：上游 DSH 对该渠道
-做过四轮审计修复（X-Version 硬校验、406 白名单、档位本地门禁、JWT exp 权威过期、
-`display:false` 钱包过滤、流水净额批次），社区插件跟进慢，且一键导入桌面端凭据（导入即轮换，
-细节见 AutoClaw 一节）、与其它渠道统一的三档用量汇总，只有这里有。国际 OAuth 本插件没有实现，需要请用社区插件。
+- **AStudio 与 Accio**：magpie 社区至今没有的实现。
+- **LobsterAI 与 MagiCrew（国内/国际）**：社区包有，但这里保留了各自修过的真机坑（见各渠道小节）。
+- **AutoClaw 国内/国际**：上游 DSH 对它做过四轮审计修复（X-Version 硬校验、406 白名单、
+  档位本地门禁、JWT exp 权威过期、`display:false` 钱包过滤、流水净额批次），社区插件跟进慢；
+  且一键导入桌面端凭据（导入即轮换）、与其它渠道统一的三档用量汇总，只有这里有。
+  国际 OAuth 本插件没有实现，需要请用社区插件。
+- **Loomy / 超级麦吉**：登录载体页、凭据续期、三档用量、签到四件事是同一套形态 —— 一个供应商里
+  一次配齐，不用为每个站点各装一个包、各学一套交互。
+- **Marvis / Today 双站 / Qiniu / MonkeyCode 双站**：协议都不是 OpenAI 兼容的照抄（静态槽位表、
+  轮询式对话、`sk-` 与 AK/SK 分工、CDP 读 HttpOnly cookie），社区没有可用实现。
 
 ⚠️ hub 的 `aggregate` / `jet-hub-auto` 是**池路由**（hub 内部把请求分派给其它渠道），不是真实
 渠道，独立实现等于重写整个调度层 ⇒ **不在范围内**，那部分仍需依赖 DSH Hub 网关的桥接插件。
-
-**Loomy / LobsterAI / 超级麦吉**（`loomy` / `lobsterai` / `magicrew` / `magicrew-intl`）虽与
-ofm、社区包有覆盖重叠，仍收进本仓库：它们各自有必须真机取证才能通的协议坑（见上两节），
-且收进来后**登录载体页、凭据续期、三档用量、签到**四件事是同一套形态 —— 一个供应商里
-一次配齐，不用为每个站点各装一个包、各学一套交互。
 
 ## 已知边界
 
@@ -316,17 +392,15 @@ v0.4.0 拆开后这两点都没了（每渠道一条供应商），代价是**�
 （`providers-hub/<渠道>/x` → `hub-<渠道>/x`）与旧账号槽需要迁移（插件自动做）。
 
 社区仍有独立包可选（如 [@MYCF711/magpie-officeace](https://github.com/MYCF711/magpie-officeace)，
-它在本插件 officeace 实现的基础上补了 V11 签名订阅 API 与 bonus 签到）。
-我们用 `hub-` 前缀就是为了**不与它们抢 provider id**，两条路线可以同时装、同时用。
+覆盖华为云 OfficeAce —— 本插件 v0.5.0 起不再实现）。我们用 `hub-` 前缀就是为了**不与它们抢
+provider id**，两条路线可以同时装、同时用。
 
-- **officeace 需先开通 ModelArts MaaS**：未开通时 `permission-validate` 不返回
-  `model_app_key`，插件会明确提示去华为云控制台开通。
-- **`refresh_token` 一次性**（华为云 STS5.1806）：续期一旦失败即永久失效，必须重新登录。
-  失败会 `console.warn` 留痕，**绝不静默吞掉**。
 - **astudio 无程序化续期**：`refresh()` 直接抛错说明要人工重登，不假装有。
-- 极验**不破解**：加载官方 `gt.js`，把回调给的 `challenge`/`validate`/`seccode` 原样提交。
+- **极验不破解**：加载官方 `gt.js`，把回调给的 `challenge`/`validate`/`seccode` 原样提交。
 - **旁路-only 渠道的签到**：一键导入的 AutoClaw 这类没有 magpie 账号（magpie 不会为它调
   checkin）⇒ 由插件的 5 分钟 sweep **每日补签一次**，结果只进页面快照。
+- **没有续期端点的渠道一律诚实抛错**：today / today-intl / loomy / monkeycode / monkeycode-intl /
+  qiniu / baizhi 的 `refresh()` 直接抛，不假装续期成功 —— 有测试专门守着这条（「无续期声明」）。
 
 ## 加一个新渠道
 
@@ -344,31 +418,50 @@ v0.4.0 拆开后这两点都没了（每渠道一条供应商），代价是**�
 npm test
 ```
 
-覆盖签名三处坑、前缀分派、未登录回落、单渠道失败隔离、无续期声明、
-OfficeAce 续期五缺口、MiniMax 传输（307 保凭据/白名单/地理路由）、
-OpenAI↔Anthropic 翻译、目录口径、设备码认证、额度到期分档（滚动指针门禁）、
-超级麦吉凭据三段式（api_key 自续 / `isoMs` 过期判定 / 内嵌 base64 JWT）、
-签到归属与判定顺序、AutoClaw 的 chat body 清洗（tidyWire）。
+`node --test`，`tests/setup.mjs` 先把 `DSH_*` 沙盒化（用例绝不碰你的真实凭据）。覆盖：
+
+- **结构门禁**：随包文件完整性（`package-files`：`files` 里的路径必须存在、`src` 里的相对
+  导入必须随包）、registry 文档与代码一致（`registry-doc`）、`checkin` 接线表、聚合层
+  provider id 与 `index.mjs` 导出数一致；
+- **协议层**：各渠道的登录载体页、凭据续期与轮换、目录口径、错误信封解析、未登录回落；
+- **单渠道失败隔离**与**无续期声明**（没有 refresh 端点的渠道必须抛，不许静默成功）；
+- **专项坑**：签名三处、工具调用分片合并、额度到期分档（滚动指针门禁）、超级麦吉凭据三段式
+  （api_key 自续 / `isoMs` 过期判定 / 内嵌 base64 JWT）、AutoClaw 的 chat body 清洗
+  （tidyWire）、Today 的轮询式对话与同账号串行锁、loopback 登录页的同源校验。
 
 ## 结构
 
 ```
 index.mjs                  具名插件导出（每个渠道一个供应商）+ HUB_PLUGINS
 src/aggregate.mjs          供应商工厂：makeHubPlugin(channel)、模块级快照/sweep/迁移
-src/astudio.mjs            讯飞渠道
-src/accio.mjs              Accio（阿里）渠道（Gemini 风格信封 + 工具分片合并）
-src/autoclaw.mjs           AutoClaw 国内+国际渠道（MD5 签名 / 406 白名单 / 桌面端凭据导入 / 钱包批次分档）
-src/lobsterai.mjs          LobsterAI（有道）渠道（信封 + 裸 SSE 对话 / 门户 OAuth 回调）
-src/magicrew.mjs           超级麦吉国内+国际渠道（三段式凭据 / 积分到期分档 / 签到与新手任务）
-src/today-shared.mjs       Today 国内+国际共享实现（Cookie 归一化 / JWT 换取 / 轮询对话）
-src/today.mjs              Today 国内版渠道（todayai.cn，Cookie 粘贴登录）
-src/today-intl.mjs         Today 国际版渠道（today.ai，Cookie 粘贴登录）
-src/magicrew-browser.mjs   超级麦吉 CDP 浏览器登录（复用本机 Edge/Chrome 登录态）
 src/shared.mjs             凭据存取、信封解析、到期分档
-src/dola.mjs               Dola 渠道（按需加载，不随包发布）
-src/doubaowork.mjs         豆包工作渠道（按需加载，不随包发布）
-src/qiniu.mjs              七牛云渠道（按需加载，不随包发布）
-src/lingxi.mjs             WPS 灵犀渠道（按需加载，私有，不随包发布）
+src/login-security.mjs     loopback 登录页的同源校验（token + Origin 双判据）
+
+# 渠道（随包 14 条）
+src/astudio.mjs            讯飞 AStudio（极验 + 短信 / 密码 / 微信，本地载体页）
+src/accio.mjs              Accio Work（阿里，OAuth PKCE + 工具分片合并）
+src/lobsterai.mjs          LobsterAI（有道，信封 + 裸 SSE 对话）
+src/lobsterai-import.mjs   LobsterAI 本机登录态导入（被 lobsterai.mjs 静态导入）
+src/magicrew.mjs           超级麦吉国内+国际（三段式凭据 / 积分到期分档 / 签到与新手任务）
+src/magicrew-browser.mjs   超级麦吉 CDP 浏览器登录（复用本机 Edge/Chrome 登录态）
+src/marvis.mjs             腾讯 Marvis（静态槽位表 / Ual-Access 头 / 轮换 refresh）
+src/autoclaw.mjs           AutoClaw 国内+国际（MD5 签名 / 406 白名单 / 桌面端凭据导入 / 钱包分档）
+src/loomy.mjs              Loomy（微信扫码 / 短信，会话 14 天无续期）
+src/monkeycode.mjs         MonkeyCode 国内+国际（CDP 读 HttpOnly cookie / 静态模型表）
+src/monkeycode-bridge.mjs  MonkeyCode 网关凭据签名
+src/qiniu.mjs              七牛云 MaaS（sk- 调模型，AK/SK 只读用量）
+src/today-shared.mjs       Today 国内+国际共享实现（Cookie 归一化 / JWT 换取 / 轮询对话 / 同账号锁）
+src/today.mjs              Today 国内版（todayai.cn，粘贴 Cookie）
+src/today-intl.mjs         Today 国际版（today.ai，粘贴 Cookie）
+
+# 本机按需（不在 package.json 的 files 里，装了包也没有）
+src/baizhi.mjs             百智云（Anthropic 协议，粘贴 sk-）
+src/anthropic-bridge.mjs   Anthropic 协议适配（baizhi 用）
+src/qwenwork-intl.mjs      QwenWork 国际站（待接回注册点）
+src/qwenwork-intl-cosy.mjs QwenWork 国际站 Cosy 变体
+
+page/                      插件设置页（index.html / app.js / snapshot.js）
+tools/                     registry 条目生成与文档一致性校验、prepack 快照
 tests/                     node --test（setup.mjs 沙盒 + 按渠道用例）
 NOTICE.md                  协议来源与边界声明
 ```
