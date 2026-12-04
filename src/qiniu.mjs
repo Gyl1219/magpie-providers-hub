@@ -795,6 +795,124 @@ async function catalog(credential) {
   return sortModels(buildModels(rows, SNAPSHOT_MODELS))
 }
 
+// ── 工具 schema 规范化（issue #217：七牛 OpenAI 兼容网关对 parameters 严格校验）──
+//
+// DSH 传来的 `tool.parameters` 形态五花八门（`{}` / 裸 schema / object 缺 properties /
+// array 缺 items / 根级带 $schema|$id），原样透传会被七牛网关 400
+// `tools is invalid: function name or schema definition is malformed` ⇒ 「选 qiniu
+// 模型发消息必失败」。这里移植上游 buddy-adapter 的 sanitizeToolSchema（经对抗审计），
+// 判据**不简化**：
+//   · 根级剥 $schema/$id（**嵌套层不剥** —— 会改相对 $ref 的解析基准，属改语义）；
+//   · 只有「无 type 且无任何约束关键字」的裸 schema 才补 type:'object'（强加会误拒合法输入）；
+//   · type 含 object（含数组形态 ['object','null']）且缺 properties ⇒ 补 {}；
+//   · type 含 array 且缺 items/prefixItems ⇒ 补 items；
+//   · pattern 里的字面 \0 ⇒ \x00（语义等价）；
+//   · 递归全部子 schema 容器（12+ 处，含 $defs/definitions/组合/条件/字典/数组）；
+//   · 未变化返回原对象（结构共享）。
+const CONSTRAINT_KEYS = [
+  'type', 'enum', 'anyOf', 'oneOf', 'allOf', '$ref', 'const', 'prefixItems',
+  // 数值
+  'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf',
+  // 字符串
+  'minLength', 'maxLength', 'pattern', 'format',
+  // 数组
+  'items', 'minItems', 'maxItems', 'uniqueItems', 'contains', 'minContains', 'maxContains',
+  // 对象
+  'properties', 'additionalProperties', 'patternProperties', 'required',
+  'minProperties', 'maxProperties', 'dependentRequired', 'dependentSchemas', 'propertyNames',
+  // 组合 / 逻辑
+  'not', 'if', 'then', 'else',
+  // 引用容器
+  '$defs', 'definitions',
+]
+
+function sanitizeToolSchema(node, isRoot = true) {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) return node
+  let out = node
+
+  if (isRoot && ('$schema' in out || '$id' in out)) {
+    out = { ...out }
+    delete out.$schema
+    delete out.$id
+  }
+
+  const hasConstraint = CONSTRAINT_KEYS.some((key) => key in out)
+  if (out.type === undefined && !hasConstraint) {
+    out = { ...out, type: 'object', properties: {} }
+  }
+
+  const typeList = Array.isArray(out.type) ? out.type : [out.type]
+  if (typeList.includes('object') && !('properties' in out)) {
+    out = { ...out, properties: {} }
+  }
+  if (typeList.includes('array') && !('items' in out) && !('prefixItems' in out)) {
+    out = { ...out, items: { type: 'object', properties: {} } }
+  }
+  if (typeof out.pattern === 'string' && out.pattern.includes('\\0')) {
+    out = { ...out, pattern: out.pattern.replace(/\\0(?![0-9])/g, '\\x00') }
+  }
+
+  const recurse = (value) => sanitizeToolSchema(value, false)
+
+  for (const key of [
+    'additionalProperties', 'additionalItems', 'not', 'if', 'then', 'else',
+    'contains', 'propertyNames', 'unevaluatedProperties', 'unevaluatedItems',
+  ]) {
+    const child = out[key]
+    if (child !== null && typeof child === 'object' && !Array.isArray(child)) {
+      const next = recurse(child)
+      if (next !== child) out = { ...out, [key]: next }
+    }
+  }
+  for (const key of ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']) {
+    const bag = out[key]
+    if (bag === null || typeof bag !== 'object' || Array.isArray(bag)) continue
+    let changed = false
+    const next = {}
+    for (const [name, value] of Object.entries(bag)) {
+      const child = recurse(value)
+      if (child !== value) changed = true
+      next[name] = child
+    }
+    if (changed) out = { ...out, [key]: next }
+  }
+  for (const key of ['anyOf', 'oneOf', 'allOf', 'prefixItems', 'items']) {
+    const list = out[key]
+    if (!Array.isArray(list)) continue
+    let changed = false
+    const next = list.map((item) => {
+      const child = recurse(item)
+      if (child !== item) changed = true
+      return child
+    })
+    if (changed) out = { ...out, [key]: next }
+  }
+  if ('items' in out && out.items !== null && typeof out.items === 'object' && !Array.isArray(out.items)) {
+    const child = recurse(out.items)
+    if (child !== out.items) out = { ...out, items: child }
+  }
+  return out
+}
+
+/**
+ * 规范化请求里的 `tools[].function.parameters`（issue #217）。
+ * 只动 parameters，properties/required/additionalProperties 语义保持不变；
+ * 没有 parameters 的 tool 整条原样保留（上游契约：无则省略该字段，绝不补空 schema）。
+ */
+function sanitizeToolParameters(body) {
+  if (!Array.isArray(body?.tools)) return body
+  let changed = false
+  const tools = body.tools.map((tool) => {
+    const fn = tool?.function
+    if (fn === null || typeof fn !== 'object' || fn.parameters === undefined) return tool
+    const params = sanitizeToolSchema(fn.parameters)
+    if (params === fn.parameters) return tool
+    changed = true
+    return { ...tool, function: { ...fn, parameters: params } }
+  })
+  return changed ? { ...body, tools } : body
+}
+
 /**
  * 对话：把请求原样代理到七牛（OpenAI 兼容），只做两件事 ——
  *   ① 模型名还原成完整 id（目录短名 → `vendor/model`）；
@@ -810,6 +928,8 @@ async function chat(credential, { body, signal } = {}) {
   if (model === '') return fail('请求缺少 model', 400)
 
   const stream = body?.stream !== false
+  // issue #217：tools[].function.parameters 必须规范化后再发（原样透传上游 400）。
+  const outBody = sanitizeToolParameters({ ...body, model })
   let response
   try {
     response = await fetch(`${BASE}/chat/completions`, {
@@ -819,7 +939,7 @@ async function chat(credential, { body, signal } = {}) {
         'content-type': 'application/json',
         accept: stream ? 'text/event-stream' : 'application/json',
       },
-      body: JSON.stringify({ ...body, model }),
+      body: JSON.stringify(outBody),
       ...(signal === undefined ? {} : { signal }),
     })
   } catch (error) {
@@ -1117,4 +1237,5 @@ export {
   readCredentials as qiniuReadCredentials,
   isKeyRejected as qiniuIsKeyRejected,
   resetModelCache as qiniuResetModelCache,
+  sanitizeToolSchema as qiniuSanitizeToolSchema,
 }

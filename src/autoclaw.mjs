@@ -65,6 +65,10 @@ const FALLBACK_MODEL_IDS = [
   { id: 'zaicoding_glm-5.3', name: 'GLM-5.3 (AutoClaw)', free: false },
   { id: 'zai_auto', name: 'Auto (AutoClaw)', free: false },
   { id: 'zai_auto-fast', name: 'Auto-Fast (AutoClaw)', free: false },
+  // 远端 `autoclaw-model-config` 实测 6 条（GitHub #190，2026-11-28），本仓曾缺这两条；
+  // 远端只下发元数据、不决定「有哪些模型」，故必须进静态兜底表。isFree 无实测 ⇒ false。
+  { id: 'zai_glm-x-preview', name: 'zai_glm-x-preview (AutoClaw)', free: false },
+  { id: 'zai_glm-5.3-flashx-legal', name: 'zai_glm-5.3-flashx-legal (AutoClaw)', free: false },
 ]
 
 /** 思考档只声明三档：`off` 在本仓库语义里由「不传」表达（与 zcode/buddy 一致）。 */

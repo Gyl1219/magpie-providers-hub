@@ -495,7 +495,7 @@ const FALLBACK_MODELS = [
 // ── 请求体构造（buildAccioBody 同口径）──────────────────────────────────
 
 /** 请求头。⚠️ 不带 SecurityGuard 的 pctb-x-*（实测不必需）；token 不放 Authorization。 */
-function accioHeaders(credential) {
+export function accioHeaders(credential) {
   const headers = {
     'Content-Type': 'application/json',
     Accept: 'text/event-stream',
@@ -505,6 +505,20 @@ function accioHeaders(credential) {
   }
   if (typeof credential?.sgcookie === 'string' && credential.sgcookie !== '') {
     headers.sgcookie = credential.sgcookie
+  }
+  // ★ 团队身份（上游 f2ba0a26ad / issue #177）：有值才发，绝不发空串头。
+  if (typeof credential?.teamId === 'string' && credential.teamId.trim() !== '') {
+    headers['x-team-id'] = credential.teamId.trim()
+  }
+  if (typeof credential?.routeRegion === 'string' && credential.routeRegion.trim() !== '') {
+    headers['x-accio-route-region'] = credential.routeRegion.trim()
+  }
+  // ★★ x-package-region（issue #177 作者实测有效）：国际站带 GLOBAL 才会下发 9 个 GPT 模型；
+  //    官方实现 cn→CN、global→GLOBAL，登录域未知则不带头（不要发 unknown/空串）。
+  if (credential?.region === 'global') {
+    headers['x-package-region'] = 'GLOBAL'
+  } else if (credential?.region === 'cn') {
+    headers['x-package-region'] = 'CN'
   }
   return headers
 }

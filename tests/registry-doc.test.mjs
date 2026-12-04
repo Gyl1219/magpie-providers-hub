@@ -28,14 +28,14 @@ const { PROVIDER_IDS } = await import('../src/aggregate.mjs')
 
 const readRegistryDoc = () => readFileSync(join(ROOT, 'REGISTRY_PR.md'), 'utf8')
 
-test('package.json 的 files 实推渠道 == SHIPPED_IDS（14 条，不多不少）', () => {
+test('package.json 的 files 实推渠道 == SHIPPED_IDS（15 条，不多不少）', () => {
   const shipped = shippedIdsFromPackage()
   assert.deepEqual(assertShippedIds(shipped), [], 'files 与 SHIPPED_IDS 不一致')
   assert.equal(shipped.length, SHIPPED_IDS.length)
-  assert.equal(SHIPPED_IDS.length, 14)
+  assert.equal(SHIPPED_IDS.length, 15)
 })
 
-test('只复制 package.json files 的发布目录：有 marvis、缺 baizhi 也能加载，且恰好 14 条', () => {
+test('只复制 package.json files 的发布目录：有 marvis / qwenwork-intl、缺 baizhi 也能加载，且恰好 15 条', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'magpie-hub-files-'))
   try {
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
@@ -54,8 +54,11 @@ test('只复制 package.json files 的发布目录：有 marvis、缺 baizhi 也
       import { existsSync } from 'node:fs'
       const entry = await import(${JSON.stringify(entryUrl)})
       assert.equal(existsSync(${JSON.stringify(join(root, 'src', 'marvis.mjs'))}), true)
+      assert.equal(existsSync(${JSON.stringify(join(root, 'src', 'qwenwork-intl.mjs'))}), true)
+      assert.equal(existsSync(${JSON.stringify(join(root, 'src', 'qwenwork-intl-cosy.mjs'))}), true)
       assert.equal(existsSync(${JSON.stringify(join(root, 'src', 'baizhi.mjs'))}), false)
       assert.equal(typeof entry.HubMarvisPlugin, 'function')
+      assert.equal(typeof entry.HubQwenworkIntlPlugin, 'function')
       assert.equal(entry.HubBaizhiPlugin, undefined)
       assert.deepEqual([...entry.PROVIDER_IDS].sort(), [...${expected}].sort())
       assert.equal(Object.values(entry.HUB_PLUGINS).filter((v) => typeof v === 'function').length, ${SHIPPED_IDS.length})
@@ -108,7 +111,7 @@ test('反向验证：改坏副本必须报错（断言不是永远通过）', ()
   assert.notDeepEqual(checkRegistryDoc(readRegistryDoc(), { shippedIds: shipped, summary: tampered }), [])
 
   // ② 摘要开头换成别的 → 报开头总览；防冒名文案也必须被拒绝
-  const headless = { zh: SUMMARY.zh.replace('十四条供应商一起装', '本包是'), en: SUMMARY.en }
+  const headless = { zh: SUMMARY.zh.replace('十五条供应商一起装', '本包是'), en: SUMMARY.en }
   assert.ok(assertSummary(headless).some((p) => p.includes('开头')))
   const badgeFirst = { zh: `绿标必须是「magpie 社区」。${SUMMARY.zh}`, en: SUMMARY.en }
   assert.ok(assertSummary(badgeFirst).some((p) => p.includes('徽标')))

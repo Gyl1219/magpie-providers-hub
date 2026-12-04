@@ -6,7 +6,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -107,11 +107,14 @@ test('406 前缀：无 system 时补一条；有 system 时并入不覆盖人设
 
 // ── 目录与模型 ──────────────────────────────────────────────────────────
 
-test('模型表：4 条兜底，zai_glm-5.3-flash 是唯一免费；只声明 low/high/max', () => {
+test('模型表：6 条兜底（含 2026-11-28 补的 2 条远端模型），zai_glm-5.3-flash 是唯一免费；只声明 low/high/max', () => {
   const models = autoclawChannel.fallbackModels
-  assert.equal(Object.keys(models).length, 4)
+  assert.equal(Object.keys(models).length, 6)
   const free = Object.entries(models).filter(([, v]) => v.free === true).map(([k]) => k)
   assert.deepEqual(free, ['zai_glm-5.3-flash'])
+  // 新补的两条远端模型必须在兜底表里（远端只下发元数据、不决定有哪些模型）
+  assert.ok('zai_glm-x-preview' in models, 'zai_glm-x-preview 应在兜底表')
+  assert.ok('zai_glm-5.3-flashx-legal' in models, 'zai_glm-5.3-flashx-legal 应在兜底表')
   for (const row of Object.values(models)) {
     assert.deepEqual(row.options.reasoning_efforts, ['low', 'high', 'max'], '不声明 off')
     assert.equal(row.capabilities.input.image, false, 'AutoClaw 不吃图')
@@ -123,7 +126,7 @@ test('目录：远端不可达时退回兜底表（不返回空目录）', async
   const stub = stubFetch([{ match: '/autoclaw-model-config', respond: () => json({}, 500) }])
   try {
     const models = await autoclawChannel.catalog({ key: '{"accessToken":"a"}' })
-    assert.equal(Object.keys(models).length, 4)
+    assert.equal(Object.keys(models).length, 6)
   } finally { stub.restore() }
 })
 
@@ -235,6 +238,17 @@ test('读桌面端：默认不读 —— 不调 beginLogin 时零文件访问零
   // 触发一次无关调用，确认不会间接触发探测
   await autoclawChannel.catalog({})
   assert.ok(true, 'catalog 无凭据时直接返回兜底表，未探测本机')
+})
+
+test('登录端无 HTTP 回环 server —— 上游 83b54059 的固定端口 keep-alive 缺陷在本仓不适用', () => {
+  // 上游 autoclaw-oauth.ts 用固定端口起 http server（第二轮复用死 socket ⇒ 登录失败），
+  // 修法是 handler 里统一 `res.setHeader('Connection','close')`。本仓 autoclaw 登录只有
+  // 「读桌面端登录态 + 粘贴凭据」两条，**没有任何 http server / 监听端口**，故该修复无落点
+  // （不是漏改）。这条守卫防止以后有人误以为这里也该有回调 server。
+  const src = readFileSync(new URL('../src/autoclaw.mjs', import.meta.url), 'utf8')
+  assert.ok(!/createServer|node:http|\.listen\(/.test(src), 'autoclaw 不应有 HTTP 回环 server')
+  const { url } = autoclawChannel.beginLogin() // result 内部已挂 catch，不会产生未捕获 rejection
+  assert.equal(url, '', 'beginLogin 不产生 URL（纯本地读取，无浏览器/回调 server）')
 })
 
 // ── 用量 ────────────────────────────────────────────────────────────────

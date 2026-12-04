@@ -23,14 +23,14 @@ const CHANNELS_WITH_CHECKIN = [
 
 /** 没有签到端点、用 inactive 桩显式表态的**已注册**渠道。 */
 const CHANNELS_INACTIVE = [
-  'qiniu', 'marvis', 'autoclaw', 'autoclaw-cn', 'today', 'today-intl',
+  'qiniu', 'marvis', 'autoclaw', 'autoclaw-cn', 'today', 'today-intl', 'qwenwork-intl',
 ]
 
 /**
  * 尚未接回注册点、但有 inactive 桩的渠道（源码里验证，不走 REGISTERED_CHANNELS）。
  * 接回注册那天这两条会挪进上面的清单 —— 本清单因此只增不减是失败信号。
  */
-const INACTIVE_NOT_YET_REGISTERED = ['qwenwork-intl']
+const INACTIVE_NOT_YET_REGISTERED = []
 
 /**
  * 没有 checkin 键、且这是**设计**（不是漏挂）的渠道，附理由。

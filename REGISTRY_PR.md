@@ -3,17 +3,21 @@
 > 目标：维护 `magpie-community/plugins` 的 `registry.json` 中
 > `magpie-providers-hub` 条目。
 >
-> **现状（2026-12-04 实测线上 `registry.json`）**：条目为 **13 条 providers**
-> （PR #1956 已由 yetone 合并，含 `hub-today` / `hub-today-intl`），
-> 没有 `hub-marvis`。
+> **线上现状（2026-12-04 实测 `registry.json`）**：条目为 **13 条 providers**
+> （PR #1956 已由 yetone 合并，含 `hub-today` / `hub-today-intl`），没有 `hub-marvis`。
 >
-> **本条 PR 只做一件事**：补登 `hub-marvis`，providers 13 → **14**。
-> 不改 Today、不改摘要里的既有渠道说明（除总览句加一个名字）。
+> **在途 PR #1999**：Marvis 单条补登，providers 13 → **14**。它仍等 maintainer 对
+> `yybadaccess.3g.qq.com` 与 QQ/微信 OAuth app id 的确认。该 PR 的历史口径见
+> 下文「#1999（Marvis 单条补登，14 条）的历史口径」，本节不改写它。
 >
-> Marvis 之所以单独拆一条 PR：复审对 `yybadaccess.3g.qq.com` 新域名与借用的
-> QQ/微信 OAuth app id 有疑问，需要 maintainer 单独确认，不能拖住另外 13 条已合渠道。
-> 进程内存读取（`ReadProcessMemory`）、PowerShell `-ExecutionPolicy Bypass`、
-> 「导入本机登录态」已从源码删除，本条 PR 不会带回。
+> **本条材料（15 条）**：在 #1999 之后，把 providers 从 14 抬到 **15** ——
+> 新增 `hub-qwenwork-intl`（千问办公国际版）。线上若 #1999 尚未合并，本条应基于
+> 它的分支或在其合并后提交，避免两者互相覆盖。
+>
+> **硬前置**：`hub-qwenwork-intl` 的登记必须等本仓**接回 5 处注册点**
+> + `package.json` 的 `files` 带上 `src/qwenwork-intl.mjs` 与
+> `src/qwenwork-intl-cosy.mjs` + **bump 发版**之后才能合（npm **0.13.15 起**）。
+> 先合 registry 再发版，或发版漏了 `files`，用户装到旧包就会看到空供应商。
 
 ## 〇、审核红线（先自查）
 
@@ -28,7 +32,7 @@
 | 凭据落点 | **magpie 账号槽 + 本进程内存**；不写 `~/.config/magpie/<channel>-credential.json` |
 | 只读引用 | magpie 模型缓存（只读，作目录兜底） |
 
-Marvis 单独说明（本条 PR 的审核重点）：
+Marvis 单独说明（#1999 的审核材料，原样保留）：
 
 | 项 | 状态 |
 |---|---|
@@ -38,7 +42,7 @@ Marvis 单独说明（本条 PR 的审核重点）：
 | 签到 | 无签到端点，`checkin()` 恒 `inactive` |
 | 待 maintainer 确认 | 域名 `yybadaccess.3g.qq.com` 与 QQ/微信 OAuth app id 的借用是否可接受 |
 
-## 一、registry.json 的条目（14 条随包渠道）
+## 一、registry.json 的条目（15 条随包渠道）
 
 > ⚠️ 这段不要手抄。它由 `package.json` 的 `files` 与 `tools/registry-entry.mjs`
 > 的 `SHIPPED_IDS` / `SUMMARY` 生成：
@@ -48,7 +52,7 @@ Marvis 单独说明（本条 PR 的审核重点）：
 > node tools/registry-entry.mjs --check  # 校验条数、files 一致性、摘要规则
 > ```
 >
-> 当前实跑结果：**14 条渠道，`summary.zh` 700 字，`summary.en` 1394 字符**。
+> 当前实跑结果：**15 条渠道，`summary.zh` 689 字，`summary.en` 1379 字符**。
 
 ```json
 {
@@ -67,13 +71,14 @@ Marvis 单独说明（本条 PR 的审核重点）：
     "hub-monkeycode",
     "hub-monkeycode-intl",
     "hub-qiniu",
+    "hub-qwenwork-intl",
     "hub-today",
     "hub-today-intl"
   ],
   "community": true,
   "summary": {
-    "en": "Fourteen providers in one install: AStudio, Accio, LobsterAI, MagiCrew (CN + Intl), AutoClaw (Intl + CN), Loomy, MonkeyCode (CN + Intl), Qiniu MaaS, Tencent Marvis, Today (CN + Intl). One provider per channel (hub-<channel>): own sign-in, metering, switch and failover. AStudio: Spark + DeepSeek, daily check-in points; the standalone plugin uses Responses, same pool. Accio: 15 models by multiplier. LobsterAI: DeepSeek/GLM/Kimi, image input. MagiCrew: points banded by expiry. AutoClaw: reads the desktop login or a pasted token; import rotates the one-time refresh token and signs the desktop app out; no web OAuth or SMS (use opencode-autoclaw-auth); one balance. Loomy: WeChat QR or SMS; opencode-loomy-auth has SMS and pasted session; one balance. MonkeyCode: sign-in swaps the key, three quota tiers. Qiniu MaaS: sk- key for inference, optional AK/SK for read-only usage. Marvis: QQ / WeChat OAuth in an isolated browser profile; no process-memory reading, no import of stored sign-in; no check-in endpoint; it rewrites vendor identity sentences in system messages to a neutral Chinese line (upstream rejects English identity sentences). Today: paste a session cookie; requests stay in your Today conversation and may enter memory; no tool calls, one account serialized. Intl site has email OTP upstream, unimplemented: cookie only. Third-party adapter of iJetLi/dsh-providers-hub (MIT).",
-    "zh": "十四条供应商一起装：AStudio（讯飞）、Accio（阿里）、LobsterAI（有道龙虾）、超级麦吉 MagiCrew（国内+国际）、AutoClaw（国内+国际）、Loomy（讯飞）、MonkeyCode（国内+国际）、七牛云 MaaS、腾讯 Marvis、Today（国内+国际）。一渠道一供应商（hub-渠道），各自登录、额度、开关与故障转移。AStudio：星火与 DeepSeek，签到送积分；独立插件走 Responses，同积分池。Accio：15 模型按倍率计费。LobsterAI：DeepSeek/GLM/Kimi，可看图。MagiCrew：积分按到期分档。AutoClaw：读桌面登录态或贴 token；导入会轮换 refresh_token，桌面端需重登；不支持网页 OAuth 与短信（用 opencode-autoclaw-auth）；同一积分。Loomy：微信扫码或短信；opencode-loomy-auth 只有短信与粘贴 session；同一积分。MonkeyCode：登录换 Key，三档额度。七牛云：sk- Key 调模型，AK/SK 读用量。Marvis：QQ / 微信在隔离浏览器里 OAuth，不读进程内存、不导登录态；无签到端点；会把 system 里点名他厂的身份句换成中性中文句（上游拦英文身份句）。Today：贴会话 Cookie；请求留在你的 Today 主对话，也可能被记进记忆；不支持工具调用，同账号串行；国际站上游有邮箱验证码，本插件未实现，仍用 Cookie。第三方适配 iJetLi/dsh-providers-hub（MIT）。"
+    "en": "Fifteen providers in one install: AStudio, Accio, LobsterAI, MagiCrew (CN + Intl), AutoClaw (Intl + CN), Loomy, MonkeyCode (CN + Intl), Qiniu MaaS, Tencent Marvis, Today (CN + Intl), QwenWork (Intl). One provider per channel (hub-<channel>): own sign-in, metering, switch and failover. AStudio: Spark + DeepSeek, daily check-in points; the standalone plugin uses Responses, same pool. Accio: 15 models by multiplier. LobsterAI: DeepSeek/GLM/Kimi, image input. MagiCrew: points banded by expiry. AutoClaw: reads the desktop login or a pasted token; import rotates the one-time refresh token and signs the desktop app out; no web OAuth or SMS (use opencode-autoclaw-auth); one balance. Loomy: WeChat QR or SMS; opencode-loomy-auth has SMS and pasted session; one balance. MonkeyCode: sign-in swaps the key, three quota tiers. Qiniu MaaS: sk- key for inference, optional AK/SK for read-only usage. Marvis: QQ / WeChat OAuth in an isolated browser profile; no process-memory reading or sign-in import; no check-in endpoint; rewrites vendor identity sentences in system messages to neutral Chinese. Today: paste a session cookie; requests stay in your Today conversation and may enter memory; no tool calls, one account serialized; Intl email OTP unimplemented, cookie only. QwenWork Intl: device-flow sign-in, three model tiers. Third-party adapter of iJetLi/dsh-providers-hub (MIT).",
+    "zh": "十五条供应商一起装：AStudio（讯飞）、Accio（阿里）、LobsterAI、超级麦吉 MagiCrew（国内+国际）、AutoClaw（国内+国际）、Loomy（讯飞）、MonkeyCode（国内+国际）、七牛云 MaaS、腾讯 Marvis、Today（国内+国际）、千问办公 QwenWork。一渠道一供应商（hub-渠道），各自登录、额度、开关与故障转移。AStudio：星火与 DeepSeek，签到送积分；独立插件走 Responses，同积分池。Accio：15 模型按倍率计费。LobsterAI：DeepSeek/GLM/Kimi，可看图。MagiCrew：积分按到期分档。AutoClaw：读桌面登录态或贴 token；导入会轮换 refresh_token，桌面端需重登；不支持网页 OAuth 与短信（用 opencode-autoclaw-auth）；同一积分。Loomy：微信扫码或短信；opencode-loomy-auth 只有短信与粘贴 session；同一积分。MonkeyCode：登录换 Key，三档额度。七牛云：sk- Key 调模型，AK/SK 读用量。Marvis：QQ / 微信隔离浏览器 OAuth，不读内存与登录态；无签到端点；身份句换中性中文（上游拦英文）。Today：贴会话 Cookie；请求留在你的 Today 主对话，也可能进记忆；不支持工具调用，同账号串行；国际站邮箱验证码未实现，只用 Cookie。千问办公国际版：设备流登录，三档模型。适配自 iJetLi/dsh-providers-hub（MIT）。"
   }
 }
 ```
@@ -82,7 +87,7 @@ Marvis 单独说明（本条 PR 的审核重点）：
 
 `assertSummary()` 守住以下几条：
 
-1. 第一句必须是**十四条渠道的总览**，`OVERVIEW_NAMES` 逐项检查；
+1. 第一句必须是**十五条渠道的总览**，`OVERVIEW_NAMES` 逐项检查；
 2. 之后每渠道一句要点，写清登录方式、额度形态和真实能力边界；
 3. `summary.zh` ≤ **700 字**，`summary.en` ≤ **1400 字符**；
 4. 不以七牛收尾；
@@ -94,16 +99,37 @@ Marvis 单独说明（本条 PR 的审核重点）：
 `providers` 必须与用户从 npm 包实际加载到的渠道一一对应，否则 magpie 里会出现
 空供应商。当前分类：
 
-- **随包并登记（14 条）**：`SHIPPED_IDS`（含 `hub-marvis`）；
+- **随包并登记（15 条）**：`SHIPPED_IDS`（含 `hub-marvis`、`hub-qwenwork-intl`）；
 - **注册但不随包、不登记**：`hub-baizhi`；
-- **源码在、注册点未接回、不登记**：`hub-qwenwork-intl`；
+- **源码在、注册点未接回、不登记**：当前没有（`hub-qwenwork-intl` 已接回）；
 - **私有渠道**：当前没有；机制仍保留给未来的 `PRIVATE_IDS`。
 
 `index.mjs` 与 `src/aggregate.mjs` 对 baizhi 是 `existsSync + 动态 import`：
 发布包没有对应文件时安全跳过，不会因为少一个文件导致整个插件入口加载失败。
-Marvis 现在随包，所以它在发布目录里一定存在。
+Marvis 与 qwenwork-intl 现在都随包，所以它们在发布目录里一定存在；
+`src/qwenwork-intl.mjs` 静态 import 了 `src/qwenwork-intl-cosy.mjs`，两个文件必须同时在
+`files` 里，否则发布包 import 会悬空（`tests/package-files.test.mjs` 会核）。
 
-## 二、本条 PR 的更新口径
+## 二、本条（15 条）的更新口径
+
+在 #1999 的 14 条基础上再新增 `hub-qwenwork-intl`（千问办公国际版，`qwenwork.ai`）：
+
+- 登录：包装器设备流 —— 插件打开浏览器，用户在浏览器里完成登录，插件轮询
+  `deviceToken/poll` 取票；不接收粘贴回调；
+- 续期：`POST /api/v1/deviceToken/refresh`，只认包装器 client 与 `qwenwork://`
+  （换成 issuer 的对会 400 `INVALID_REFRESH_REQUEST`）；
+- 额度：`account-context` 读 credits；无签到端点（`checkin()` 恒 `inactive`）；
+- 模型：国际站三档 `qwork-auto` / `qwork-advanced` / `qwork-ultimate`
+  （真机目录 `max_input_tokens` 180000）；
+- 对话：上游回 **COSY 信封 SSE**（无论 `stream` 真假），插件解包后流式重编
+  `chat.completion.chunk`、非流式聚合成 `chat.completion`；信封内错误冒泡，
+  模型不可用 → 400 `invalid_request` 且不带摘号头；
+- 前置：npm **0.13.15 起**。必须在本仓接回 5 处注册点、`files` 带上
+  `src/qwenwork-intl.mjs` 与 `src/qwenwork-intl-cosy.mjs`、并 bump 发版之后才合。
+
+### #1999（Marvis 单条补登，14 条）的历史口径
+
+以下为 #1999 的原文，不改写：
 
 线上 13 条 → 14 条，只新增 `hub-marvis`（腾讯 Marvis，`marvis.qq.com`）：
 
@@ -128,6 +154,57 @@ npm 版本要求：**0.13.13 起**。0.13.12 仍有免费 scene 旁路并会读�
 ### 4100404 的结论（给 reviewer）
 
 上游 `iJetLi/dsh-providers-hub` 的 `docs/agent-notes/providers-marvis.md` 记录 2026-11-18 的 24 格实测：不带 system、删掉整个 `Ual-Access-MarvisExt`、换账号，全部 `403 4100404`；真品 `uskey` 是 524 字符 / 解码 392 字节 / 前缀恒 `CsDVDCER` / 约 60 秒 TTL，由 QIMEI SDK 在 agent 进程内生成，第三方进程无法离线复刻。本仓与上游公开实现的请求头字段逐项一致，都过不去；上游 `src/marvis.ts` 自 2026-11-09 `5aad8696` 之后没有 marvis 修复。上游维护者也说过「Marvis 用多了触发风控，只能静置冷却」（`iJetLi/dsh-providers-hub#198`）。因此这条渠道目前对第三方插件实质不可用，不是本仓能修的 bug。
+
+### 本条（15 条）的 Title / Body
+
+**Title**
+
+```
+registry: magpie-providers-hub 登记千问办公国际版（15 providers）
+```
+
+**Body**
+
+```markdown
+更新 `magpie-providers-hub` 条目：在 #1999（Marvis，13 → 14）之后，再登记 `hub-qwenwork-intl`，providers 从 14 条变为 15 条。
+
+**为什么现在才登记**
+
+`hub-qwenwork-intl` 的源码早就在仓库里，但此前 chat 未真机验证、注册点按 B 案撤回。本版已把 COSY 信封解包、非流式聚合、信封内错误冒泡修到真机可用，并把 5 处注册点接回、两个源文件放进 `files`。npm 0.13.15 起随包。
+
+**渠道能力边界**
+
+- 登录：包装器设备流，用户在浏览器里完成登录，插件轮询 `deviceToken/poll` 取票；不接收粘贴回调。
+- 续期：`POST /api/v1/deviceToken/refresh`，只认包装器 client 与 `qwenwork://`（换成 issuer 的对会 400）。
+- 模型：国际站三档 `qwork-auto` / `qwork-advanced` / `qwork-ultimate`，真机目录 `max_input_tokens` 180000。
+- 对话：上游回 COSY 信封 SSE（无论 `stream` 真假），插件解包后输出标准 `chat.completion.chunk` SSE / `chat.completion` JSON。
+- 无签到端点，`checkin()` 恒 `inactive`。
+
+**摘要修正**
+
+- 总览句 14 → 15 条，并加入 `QwenWork`；English 同步为 `Fifteen providers`。
+- 千问办公一句只写真实边界：设备流登录、三档模型。
+- 其余渠道文案不变，仍不含绿标 / 防冒名开头（绿标由 `community: true` 决定）。
+
+**前置与验证**
+
+- 必须等 npm **0.13.15 起**的包发布后再合本 PR；
+- `node --test --import ./tests/setup.mjs tests/*.test.mjs` 全绿（确切数字见提 PR 时的实跑输出）；
+- `node tools/registry-entry.mjs --check` 与 `node tools/check-registry-doc.mjs` 通过（15 条，`summary.zh` 689 字，`summary.en` 1379 字符）；
+- `npm pack` 后确认包内有 `src/qwenwork-intl.mjs` / `src/qwenwork-intl-cosy.mjs`、无 `src/baizhi.mjs`，解包 import 后恰好 15 个 provider；
+- 不写宿主文件，`tests/no-host-writes.test.mjs` 持续覆盖。
+
+来源：[Gyl1219/magpie-providers-hub](https://github.com/Gyl1219/magpie-providers-hub)，是 [iJetLi/dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub) 的第三方适配（MIT；署名见 README、UPSTREAM.md、NOTICE.md）。
+
+15 条渠道 —— 一渠道一个 id（`hub-<渠道>`），各自登录、额度、开关与故障转移：
+
+`hub-astudio` `hub-accio` `hub-lobsterai` `hub-magicrew` `hub-magicrew-intl`
+`hub-autoclaw` `hub-autoclaw-cn` `hub-loomy` `hub-monkeycode`
+`hub-monkeycode-intl` `hub-qiniu` `hub-marvis` `hub-today` `hub-today-intl`
+`hub-qwenwork-intl`
+```
+
+### #1999 的 Title / Body（历史，保留原文）
 
 **Title**
 
@@ -179,17 +256,19 @@ registry: magpie-providers-hub 补登 Marvis（14 providers）
 | PR | 内容 | 处理 |
 |---|---|---|
 | #1112 | 只加 `hub-marvis`（11 → 12） | 已关闭；本条 PR 是它的接续，但要求 npm 先发含 Marvis 的版本 |
-| #1448 | 防冒名判据 + 登记 `hub-qwenwork-intl` | 已关闭；摘要不再写防冒名句，qwenwork-intl 未接回注册点，不登记 |
+| #1448 | 防冒名判据 + 登记 `hub-qwenwork-intl` | 已关闭；摘要不再写防冒名句。当时 qwenwork-intl 未接回注册点，故未登记；本条在其接回后补上 |
 | #1758 | 加 Today 双渠道（11 → 13） | 已关闭并由 #1956 吸收 |
 | #1956 | Today 双渠道 + 摘要修正 + Today 锁/切模型修复 | **已合并**（merge commit `a5e002d9e61108016099e54931ab80d8f78186f7`），条目为 13 条 |
-| 本条 | 补登 `hub-marvis`（13 → 14） | 已开 #1999；npm 0.13.13 起 |
+| #1999 | 补登 `hub-marvis`（13 → 14） | 在途；npm 0.13.13 起；仍等域名与 OAuth app id 确认 |
+| 本条 | 登记 `hub-qwenwork-intl`（14 → 15） | 待 #1999 合并后提交；npm 0.13.15 起 |
 
 ## 四、合并后验证
 
 ```bash
 magpie plugin add magpie-providers-hub
-# 发现页确认 community 绿标；插件应出现 14 个 provider。
+# 发现页确认 community 绿标；插件应出现 15 个 provider。
 # Marvis 用 QQ / 微信登录一次，确认模型目录、对话与额度展示。
+# qwenwork-intl 走一次设备流登录，确认目录三档、流式/非流式对话与额度展示。
 ```
 
 npm 包发布后需直查官方 registry 确认版本传播完成；不能只看 publish CI 日志里的
@@ -201,10 +280,10 @@ npm 包发布后需直查官方 registry 确认版本传播完成；不能只看
 cd magpie-providers-hub
 
 node tools/registry-entry.mjs --check
-# registry 条目校验通过：14 条渠道，summary.zh 700 字，summary.en 1394 字符
+# registry 条目校验通过：15 条渠道，summary.zh 689 字，summary.en 1379 字符
 
 node tools/check-registry-doc.mjs
-# REGISTRY_PR.md 与代码一致：14 条渠道，summary.zh 700 字，summary.en 1394 字符
+# REGISTRY_PR.md 与代码一致：15 条渠道，summary.zh 689 字，summary.en 1379 字符
 
 npm test
 ```
@@ -212,7 +291,8 @@ npm test
 `tests/registry-doc.test.mjs` 把上述一致性检查搬进 `npm test`：
 
 1. `package.json` 的 `files` 实推集合 == `SHIPPED_IDS`；
-2. 只复制 `files` 的发布目录能加载，且 `HubMarvisPlugin` 存在、`HubBaizhiPlugin` 不存在；
+2. 只复制 `files` 的发布目录能加载，且 `HubMarvisPlugin` / `HubQwenworkIntlPlugin` 存在、
+   `HubBaizhiPlugin` 不存在；
 3. `PROVIDER_IDS` == 随包 + 本机按需 + 私有，未接回渠道不得混入；
 4. `SUMMARY` 通过摘要规则；
 5. 本文件 JSON 与代码常量逐项一致；

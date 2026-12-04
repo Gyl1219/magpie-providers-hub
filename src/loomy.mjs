@@ -448,7 +448,7 @@ const contextWindowOf = (modelId, declared) =>
 const supportsImageOf = (modelId, declared) =>
   IMAGE_OVERRIDES.has(catalogKey(modelId)) || declared
 
-async function fetchCatalog(credential) {
+async function fetchCatalogOne(credential) {
   const r = await fetch(`${API_BASE}/models`, {
     headers: { Accept: 'application/json', token: credential.access_token },
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -509,6 +509,40 @@ async function fetchCatalog(credential) {
     }
   }
   return models
+}
+
+/**
+ * 多账号目录取并集（上游 7f4f4e4b5b / GitHub #207）：按 id 去重、**先到先得**。
+ * 同一 id 在不同账号目录里可能带不同 name（活动标签按账号下发），保守取先出现的那份，
+ * 不拼接、不覆盖（拼接会造出上游没下发的组合）。
+ * ⚠️ 实测「目录 ≠ 可用性」：任一账号都能调其它账号独有的模型（全部 200），
+ *    所以并集就够，不需要按账号过滤选号。
+ */
+export function mergeLoomyRemoteCatalogs(catalogs) {
+  const merged = {}
+  for (const catalog of Array.isArray(catalogs) ? catalogs : []) {
+    if (catalog === null || typeof catalog !== 'object') continue
+    for (const [id, model] of Object.entries(catalog)) {
+      if (!Object.prototype.hasOwnProperty.call(merged, id)) merged[id] = model
+    }
+  }
+  return merged
+}
+
+/**
+ * 目录入口：单个 credential 走单账号；**credential 数组**时逐账号拉取并取并集
+ * （单账号失败不拖垮整体，全空才算失败）。本仓聚合层当前按 `channel.id` 只缓存
+ * 一份凭据（`memoryCredentials` 一个渠道一个 key）⇒ 正常调用只会传单对象；
+ * 数组形态供将来账号池/测试直接使用。
+ */
+async function fetchCatalog(credential) {
+  if (Array.isArray(credential)) {
+    const catalogs = await Promise.all(credential.map((one) => fetchCatalogOne(one).catch(() => ({}))))
+    const merged = mergeLoomyRemoteCatalogs(catalogs)
+    if (Object.keys(merged).length === 0) throw new Error('Loomy 目录读取失败：所有账号均无可用目录')
+    return merged
+  }
+  return fetchCatalogOne(credential)
 }
 
 // 兜底目录（DSH 实测 8 个 chat 模型；spark-x 窗口已按真实墙位降档）

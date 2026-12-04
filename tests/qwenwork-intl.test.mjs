@@ -19,8 +19,8 @@ process.env.DSH_HUB_SNAPSHOT_PATH = join(sandbox, 'snapshot.js')
 // 否则页面与 /status 请求都会被 stub 吃掉。
 const realFetch = globalThis.fetch
 
-/** 上游解包产物（本机存在时才做逐字节对照；不存在则 skip，不伪造通过）。 */
-const UPSTREAM_PKG = 'D:/qwenwork-intl/_inspect/package/index.mjs'
+/** 上游 qoder 插件源码（本机存在时才做逐字节对照；不存在则 skip，不伪造通过）。 */
+const UPSTREAM_PKG = 'D:/HuaweiMoveData/Users/Z/Documents/deepseek-harness/default-workspace/magpie-plugins/packages/qoder/index.mjs'
 
 const {
   qwenworkIntlChannel,
@@ -66,6 +66,30 @@ const redirect = (location, status = 302) => new Response(null, { status, header
  * 后两个只在登录时拿得到（签名要 `Cosy-User` 与设备身份），缺一个就打不了 /algo 路由。
  */
 const CRED = { access_token: 'AT-1', uid: 'u-1', machineId: 'mid-1' }
+
+// 模型 id 不写死字面量（长 id 全仓只许在 src 出现一次，测试里抄会撞门禁）。
+const [AUTO_MODEL, ADV_MODEL, ULT_MODEL] = FALLBACK_MODEL_IDS
+
+// 实时目录的 stub 载荷（分组形状，与真机一致：只有 qwork 组非空）
+const MODEL_LIST = {
+  qwork: {
+    models: [
+      { key: AUTO_MODEL, display_name: 'Standard｜Qwen3.8-Flash', max_input_tokens: 180_000 },
+      { key: ADV_MODEL, display_name: 'Pro', max_input_tokens: 180_000 },
+      { key: ULT_MODEL, display_name: 'Flagship', max_input_tokens: 180_000 },
+    ],
+  },
+}
+
+/**
+ * chat 的 stub：目录请求（/model/list）回 `models`，其余（对话）交给 `respondChat`。
+ * chat() 现在发请求前会先按实时目录匹配模型，所以一个只回对话响应的 stub 不够。
+ */
+const chatStub = (respondChat, { models = MODEL_LIST } = {}) =>
+  stubFetch((ctx) => (/\/model\/list/.test(ctx.url) ? json(models) : respondChat(ctx)))
+
+/** 取 stub 里真正的对话请求（已有目录请求在它前面）。 */
+const chatCallOf = (stub) => stub.calls.find((c) => /agent_chat_generation/.test(c.url))
 
 /** 记录调用的 fetch stub（不碰网络）。 */
 const stubFetch = (respond) => {
@@ -409,9 +433,9 @@ test('目录：401 / 形状认不出 → 退回兜底表（不编新 id）', asy
     try {
       const models = await catalog(CRED)
       assert.deepEqual(Object.keys(models).sort(), expected)
-      assert.equal(models[second].name, '高级', '档位键要给中文显示名')
-      assert.equal(models[third].name, 'Qwen3.8-Max')
-      assert.equal(models[first].limit.context, 131072)
+      assert.equal(models[second].name, fallbackModels[second].name, '档位键要给上游显示名')
+      assert.equal(models[third].name, fallbackModels[third].name)
+      assert.equal(models[first].limit.context, 180_000)
     } finally { stub.restore() }
   }
 })
@@ -480,36 +504,71 @@ test('目录：空的分组（每组都没条目）→ 退回兜底表，不返�
 
 // ── chat 契约（AGENTS §5）─────────────────────────────────────────────────
 
-test('chat：走 gateway 的 /algo/**/agent_chat_generation + COSY 签名、body 是上线编码形态、返回原始 Response', async () => {
-  const stub = stubFetch(() => new Response('data: {"choices":[]}\n\n', {
+test('chat：走 gateway /algo/agent_chat_generation、body 是 qoderBody 上线编码形态、COSY 签名', async () => {
+  const stub = chatStub(() => new Response('data: {"choices":[]}\n\n', {
     status: 200, headers: { 'content-type': 'text/event-stream' },
   }))
-  const body = { model: 'qwen3-coder-plus', stream: true, messages: [{ role: 'user', content: 'hi' }] }
+  const body = {
+    model: ADV_MODEL,
+    stream: true,
+    messages: [{ role: 'system', content: 'be brief' }, { role: 'user', content: 'hi' }],
+  }
   try {
     const res = await chat(CRED, { body, signal: undefined, renew: () => {} })
     assert.ok(res instanceof Response)
     assert.equal(res.status, 200)
 
-    const sent = stub.calls[0]
-    assert.equal(sent.url, `${GATEWAY}${COSY_CHAT_PATH}`,
-      '对话真机 200 也在 gateway 上')
+    const sent = chatCallOf(stub)
+    assert.ok(sent, '必须有对话请求')
+    assert.equal(sent.url, `${GATEWAY}${COSY_CHAT_PATH}`, '对话真机 200 也在 gateway 上')
     assert.equal(sent.init.method, 'POST')
-    // 请求体不是明文 JSON：是 encodeBody(JSON) 的上线形态，且能解回原样
+
+    // 请求体不是明文 JSON：是 encodeBody(JSON) 的上线形态，且能解回 qoderBody
     assert.notEqual(sent.body, JSON.stringify(body))
     const payload = JSON.parse(decodeBody(String(sent.body)))
-    // 网关要求的两个业务字段由 chat() 补（见下一条用例）；比对时先摘掉
     const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    // 顶层标识
     assert.match(payload.request_id, UUID, '缺 request_id 会 400 request_id is required')
     assert.match(payload.session_id, UUID, '缺 session_id 会 400 session_id is required')
-    const { request_id, session_id, ...rest } = payload
-    assert.deepEqual(rest, body, '除补的两个 uuid 之外，body 必须原样（不许改键、不许丢字段）')
+    assert.match(payload.request_set_id, UUID, 'request_set_id = 上游 task.id')
+    assert.equal(payload.chat_record_id, payload.request_id, 'chat_record_id = request_id')
+    // 上游固定字段
+    assert.equal(payload.agent_id, 'agent_common')
+    assert.equal(payload.task_id, 'common')
+    assert.equal(payload.session_type, 'qoder_work')
+    // business 块
+    assert.equal(payload.business.product, 'qoder_work')
+    assert.equal(payload.business.version, '1.1.59')
+    assert.equal(payload.business.type, 'agent')
+    assert.equal(payload.business.id, payload.request_set_id)
+    assert.equal(payload.business.stage, 'start')
+    // parameters
+    assert.equal(payload.parameters.context_length, 180_000, '来自目录 max_input_tokens')
+    assert.equal(payload.parameters.max_tokens, 32_000)
+    assert.equal(payload.parameters.enable_thinking, false)
+    // model_config
+    assert.equal(payload.model_config.key, ADV_MODEL)
+    assert.equal(payload.model_config.display_name, 'Pro')
+    assert.equal(payload.model_config.format, 'openai')
+    assert.equal(payload.model_config.api_key, '')
+    assert.equal(payload.model_config.url, '')
+    assert.equal(payload.model_config.max_input_tokens, 180_000)
+    // system 从宿主 system 消息搬来
+    assert.deepEqual(payload.system, [{ type: 'text', text: 'be brief' }])
+    // messages 原样
+    assert.deepEqual(payload.messages, body.messages)
     assert.ok(!('renew' in payload) && !('signal' in payload), '信封键不外泄')
 
+    // 头：COSY 签名 + 上游站点参数
     assert.equal(sent.init.headers.authorization, undefined, '/algo 路由不认普通 Bearer')
     assert.match(sent.init.headers.Authorization, /^Bearer COSY\.[A-Za-z0-9+/=]+\.[0-9a-f]{32}$/)
     assert.equal(sent.init.headers['Cosy-User'], 'u-1')
+    assert.equal(sent.init.headers['Cosy-ClientType'], '6', '对齐上游 clientType')
+    assert.equal(sent.init.headers['Cosy-Business-Product'], 'qoder_work', '对齐上游 businessProduct')
+    assert.equal(sent.init.headers['Cosy-Scene'], 'qwork', '对齐上游 modelScene')
+    assert.equal(sent.init.headers['Cosy-Version'], '1.1.59', '对齐上游 cosyVersion')
     assert.equal(sent.init.headers.Accept, 'text/event-stream')
-    assert.equal(sent.init.headers['X-Model-Key'], 'qwen3-coder-plus', '对话要带模型来源键')
+    assert.equal(sent.init.headers['X-Model-Key'], ADV_MODEL, '对话要带模型来源键')
     assert.equal('Cosy-ClientIp' in sent.init.headers, false, '对话不发 ClientIp')
     // 签名覆盖**上线形态**的 body（不是明文 JSON）与剥掉 /algo 的 path
     const [, sealed, sig] = sent.init.headers.Authorization.split('.')
@@ -520,22 +579,54 @@ test('chat：走 gateway 的 /algo/**/agent_chat_generation + COSY 签名、body
   } finally { stub.restore() }
 })
 
-test('chat：非流式也要编码 body，Accept 跟着 stream 走（SSE 头会让网关按流回包）', async () => {
-  const stub = stubFetch(() => json({ choices: [] }))
+test('chat：非流式（stream 缺省）也编码 body，Accept=application/json', async () => {
+  const stub = chatStub(() => json({ choices: [] }))
   try {
-    await chat(CRED, { body: { model: 'pro', messages: [] } })
-    const sent = stub.calls[0]
+    await chat(CRED, { body: { model: ADV_MODEL, messages: [] } })
+    const sent = chatCallOf(stub)
     assert.equal(sent.init.headers.Accept, 'application/json')
-    assert.equal(JSON.parse(decodeBody(String(sent.body))).model, 'pro')
+    assert.equal(JSON.parse(decodeBody(String(sent.body))).model_config.key, ADV_MODEL)
+    assert.equal(JSON.parse(decodeBody(String(sent.body))).parameters.max_tokens, 32_000)
+  } finally { stub.restore() }
+})
+
+test('chat：未知模型 → 400 invalid_request，且不发任何上游请求（对齐上游 :3497）', async () => {
+  const stub = chatStub(() => new Response('should-not-happen', { status: 200 }))
+  try {
+    // 先拉一次目录把缓存焐热，再计数：未知模型的 chat 必须 0 次请求
+    await catalog(CRED)
+    const before = stub.calls.length
+    const res = await chat(CRED, { body: { model: 'no-such-model', messages: [] } })
+    assert.equal(res.status, 400)
+    const err = await res.json()
+    assert.equal(err.error.type, 'invalid_request')
+    assert.match(err.error.message, /unknown or disabled model: no-such-model/)
+    assert.equal(stub.calls.length, before, '未知模型不得发任何请求（连 chat 请求都不发）')
+    assert.equal(chatCallOf(stub), undefined)
+  } finally { stub.restore() }
+})
+
+test('chat：已知模型用目录里的 max_input_tokens 填 context_length 与 model_config', async () => {
+  const models = {
+    qwork: { models: [{ key: AUTO_MODEL, display_name: '目录里的名字', max_input_tokens: 250_000 }] },
+  }
+  const stub = chatStub(() => new Response('ok', { status: 200 }), { models })
+  try {
+    await catalog(CRED) // 刷新目录缓存，确保用本次 stub 的 250000，而不是上一个用例的缓存
+    await chat(CRED, { body: { model: AUTO_MODEL, messages: [{ role: 'user', content: 'hi' }] } })
+    const payload = JSON.parse(decodeBody(String(chatCallOf(stub).body)))
+    assert.equal(payload.parameters.context_length, 250_000)
+    assert.equal(payload.model_config.max_input_tokens, 250_000)
+    assert.equal(payload.model_config.display_name, '目录里的名字')
   } finally { stub.restore() }
 })
 
 test('chat：缺 request_id/session_id 自动补 uuid（真机 400 request_id is required 的修法）', async () => {
-  const stub = stubFetch(() => new Response('ok', { status: 200 }))
+  const stub = chatStub(() => new Response('ok', { status: 200 }))
   try {
-    const body = { model: 'qwork-auto', stream: true, messages: [{ role: 'user', content: '收到' }] }
+    const body = { model: AUTO_MODEL, stream: true, messages: [{ role: 'user', content: '收到' }] }
     await chat(CRED, { body })
-    const payload = JSON.parse(decodeBody(String(stub.calls[0].body)))
+    const payload = JSON.parse(decodeBody(String(chatCallOf(stub).body)))
     const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
     assert.match(payload.request_id, UUID, 'request_id 必须是小写标准 uuid')
     assert.match(payload.session_id, UUID, 'session_id 必须是小写标准 uuid')
@@ -544,28 +635,28 @@ test('chat：缺 request_id/session_id 自动补 uuid（真机 400 request_id is
     assert.equal(payload.requestId, undefined)
     assert.equal(payload.sessionId, undefined)
     // 不许改调用方的对象（chat 是只读它的入参）
-    assert.deepEqual(body, { model: 'qwork-auto', stream: true, messages: [{ role: 'user', content: '收到' }] })
+    assert.deepEqual(body, { model: AUTO_MODEL, stream: true, messages: [{ role: 'user', content: '收到' }] })
   } finally { stub.restore() }
 })
 
 test('chat：已有的 request_id/session_id 不被覆盖（调用方给的号要能对上）', async () => {
-  const stub = stubFetch(() => new Response('ok', { status: 200 }))
+  const stub = chatStub(() => new Response('ok', { status: 200 }))
   try {
     const body = {
-      model: 'qwork-auto',
+      model: AUTO_MODEL,
       messages: [],
       request_id: 'req-keep-me',
       session_id: 'sess-keep-me',
     }
     await chat(CRED, { body })
-    const payload = JSON.parse(decodeBody(String(stub.calls[0].body)))
+    const payload = JSON.parse(decodeBody(String(chatCallOf(stub).body)))
     assert.equal(payload.request_id, 'req-keep-me', '已有就必须原样保留，换掉会让调用方对不上号')
     assert.equal(payload.session_id, 'sess-keep-me', 'session 一换就等于开新会话，历史就断了')
 
     // 只缺一个时只补那一个，另一个不动
-    const partial = { model: 'qwork-auto', messages: [], request_id: 'req-only' }
+    const partial = { model: AUTO_MODEL, messages: [], request_id: 'req-only' }
     await chat(CRED, { body: partial })
-    const second = JSON.parse(decodeBody(String(stub.calls[1].body)))
+    const second = JSON.parse(decodeBody(String(stub.calls.filter((c) => /agent_chat_generation/.test(c.url))[1].body)))
     assert.equal(second.request_id, 'req-only')
     assert.match(second.session_id, /^[0-9a-f-]{36}$/, '缺的才补')
   } finally { stub.restore() }
@@ -574,56 +665,56 @@ test('chat：已有的 request_id/session_id 不被覆盖（调用方给的号�
 test('chat：只给了驼峰 requestId/sessionId 时把值搬到 snake_case（否则网关照样 400）', async () => {
   // 关键点：把驼峰当「已有」而不生成 snake_case，是纯亏的静默失败 —— 网关只认
   // snake_case，会再回 `400 request_id is required`，而调用方以为自己给了。
-  const stub = stubFetch(() => new Response('ok', { status: 200 }))
+  const stub = chatStub(() => new Response('ok', { status: 200 }))
   try {
-    const body = { model: 'qwork-auto', messages: [], requestId: 'req-camel', sessionId: 'sess-camel' }
+    const body = { model: AUTO_MODEL, messages: [], requestId: 'req-camel', sessionId: 'sess-camel' }
     await chat(CRED, { body })
-    const payload = JSON.parse(decodeBody(String(stub.calls[0].body)))
+    const payload = JSON.parse(decodeBody(String(chatCallOf(stub).body)))
     assert.equal(payload.request_id, 'req-camel', '值必须搬过去，且值与调用方给的完全一致（不许换成新 uuid）')
     assert.equal(payload.session_id, 'sess-camel')
     // 驼峰键原样留着：删掉同样会让调用方对不上号
     assert.equal(payload.requestId, 'req-camel')
     assert.equal(payload.sessionId, 'sess-camel')
-    assert.deepEqual(body, { model: 'qwork-auto', messages: [], requestId: 'req-camel', sessionId: 'sess-camel' })
+    assert.deepEqual(body, { model: AUTO_MODEL, messages: [], requestId: 'req-camel', sessionId: 'sess-camel' })
 
     // snake 与驼峰都给时，以 snake 为准（不搬、不覆盖）
-    const both = { model: 'qwork-auto', messages: [], request_id: 'req-snake', requestId: 'req-camel', session_id: 'sess-snake' }
+    const both = { model: AUTO_MODEL, messages: [], request_id: 'req-snake', requestId: 'req-camel', session_id: 'sess-snake' }
     await chat(CRED, { body: both })
-    const second = JSON.parse(decodeBody(String(stub.calls[1].body)))
+    const second = JSON.parse(decodeBody(String(stub.calls.filter((c) => /agent_chat_generation/.test(c.url))[1].body)))
     assert.equal(second.request_id, 'req-snake', 'snake_case 是网关认的那个，优先它')
     assert.equal(second.session_id, 'sess-snake')
 
     // 驼峰是空串 = 没给：照常生成 uuid
-    const empty = { model: 'qwork-auto', messages: [], requestId: '   ', sessionId: '' }
+    const empty = { model: AUTO_MODEL, messages: [], requestId: '   ', sessionId: '' }
     await chat(CRED, { body: empty })
-    const third = JSON.parse(decodeBody(String(stub.calls[2].body)))
+    const third = JSON.parse(decodeBody(String(stub.calls.filter((c) => /agent_chat_generation/.test(c.url))[2].body)))
     assert.match(third.request_id, /^[0-9a-f-]{36}$/, '空串/空白不算已有')
     assert.match(third.session_id, /^[0-9a-f-]{36}$/)
     assert.notEqual(third.request_id, '   ')
   } finally { stub.restore() }
 })
 
-test('chat：body 已是 JSON 串时也补字段，且模型键/stream 仍从解出来的对象取', async () => {
-  // 透传场景：宿主可能把 body 直接给成串。此前 `body?.model` 对串恒为 undefined
-  // ⇒ X-Model-Key 丢失、非流式被按 SSE 回包。
-  const stub = stubFetch(() => new Response('ok', { status: 200 }))
+test('chat：body 已是 JSON 串时也能组装（解出对象再按 qoderBody 发）', async () => {
+  const stub = chatStub(() => new Response('ok', { status: 200 }))
   try {
-    const raw = JSON.stringify({ model: 'qwork-advanced', messages: [{ role: 'user', content: 'hi' }] })
+    const raw = JSON.stringify({ model: ADV_MODEL, messages: [{ role: 'user', content: 'hi' }] })
     await chat(CRED, { body: raw })
-    const call = stub.calls[0]
+    const call = chatCallOf(stub)
     const payload = JSON.parse(decodeBody(String(call.body)))
-    assert.equal(payload.model, 'qwork-advanced')
+    assert.equal(payload.model_config.key, ADV_MODEL)
     assert.match(payload.request_id, /^[0-9a-f-]{36}$/)
     assert.match(payload.session_id, /^[0-9a-f-]{36}$/)
-    assert.equal(call.init.headers['X-Model-Key'], 'qwork-advanced', '串形状也要带模型键')
+    assert.equal(call.init.headers['X-Model-Key'], ADV_MODEL, '串形状也要带模型键')
     assert.equal(call.init.headers.Accept, 'application/json', '没声明 stream 就按非流式要 JSON')
   } finally { stub.restore() }
 
-  // 不是 JSON 的串：原样发出，让网关自己回 400（不在这里猜格式）
-  const passthrough = stubFetch(() => new Response('ok', { status: 200 }))
+  // 不是 JSON 的串：无法组装 qoderBody → 400（不再原样透传）
+  const passthrough = chatStub(() => new Response('ok', { status: 200 }))
   try {
-    await chat(CRED, { body: 'not-json-at-all' })
-    assert.equal(decodeBody(String(passthrough.calls[0].body)), 'not-json-at-all', '非 JSON 串不许被改写')
+    const res = await chat(CRED, { body: 'not-json-at-all' })
+    assert.equal(res.status, 400)
+    assert.match((await res.json()).error.message, /必须是 OpenAI chat 对象/)
+    assert.equal(chatCallOf(passthrough), undefined, '非对象请求体不得打上游')
   } finally { passthrough.restore() }
 })
 
@@ -634,7 +725,7 @@ test('chat：缺 uid/machineId → 401 + 摘号（签名造不出来，让用户
   ]) {
     const stub = stubFetch(() => new Response('should not be called', { status: 200 }))
     try {
-      const res = await chat(credential, { body: { model: 'm', messages: [] } })
+      const res = await chat(credential, { body: { model: AUTO_MODEL, messages: [] } })
       assert.equal(res.status, 401)
       assert.equal(res.headers.get('x-magpie-sign-in'), 'expired')
       assert.match((await res.json()).error.message, /重新登录/)
@@ -644,11 +735,11 @@ test('chat：缺 uid/machineId → 401 + 摘号（签名造不出来，让用户
 })
 
 test('chat：signal 原样透传（不挂硬超时）', async () => {
-  const stub = stubFetch(() => new Response('ok', { status: 200 }))
+  const stub = chatStub(() => new Response('ok', { status: 200 }))
   const controller = new AbortController()
   try {
-    await chat(CRED, { body: { model: 'm', messages: [] }, signal: controller.signal })
-    assert.equal(stub.calls[0].init.signal, controller.signal)
+    await chat(CRED, { body: { model: AUTO_MODEL, messages: [] }, signal: controller.signal })
+    assert.equal(chatCallOf(stub).init.signal, controller.signal)
   } finally { stub.restore() }
 })
 
@@ -663,7 +754,7 @@ test('chat 错误分流：401 摘号 / 402·429 原样换号 / 500 兜成 502', 
   for (const [upstream, expected, signIn] of cases) {
     const stub = stubFetch(() => new Response('upstream says no', { status: upstream }))
     try {
-      const res = await chat(CRED, { body: { model: 'm', messages: [] } })
+      const res = await chat(CRED, { body: { model: AUTO_MODEL, messages: [] } })
       assert.equal(res.status, expected, `上游 ${upstream} 应映射成 ${expected}`)
       assert.equal(res.headers.get('x-magpie-sign-in') ?? undefined, signIn, `上游 ${upstream} 的摘号头`)
       const body = await res.json()
@@ -675,7 +766,7 @@ test('chat 错误分流：401 摘号 / 402·429 原样换号 / 500 兜成 502', 
 test('chat：403 Signature invalid 不摘号（是签名错，不是登录态），转 502 upstream_error', async () => {
   const stub = stubFetch(() => json({ code: '101', message: 'Signature invalid' }, 403))
   try {
-    const res = await chat(CRED, { body: { model: 'm', messages: [] } })
+    const res = await chat(CRED, { body: { model: AUTO_MODEL, messages: [] } })
     assert.equal(res.status, 502, '签名错是我们这边的问题，不是账号问题')
     assert.equal(res.headers.get('x-magpie-sign-in'), null, '摘号会让用户白重登一次也没用')
     const body = await res.json()
@@ -687,14 +778,14 @@ test('chat：403 Signature invalid 不摘号（是签名错，不是登录态）
   // 普通 403（不是签名错）仍按登录态处理
   const plain = stubFetch(() => new Response('forbidden by policy', { status: 403 }))
   try {
-    const res = await chat(CRED, { body: { model: 'm', messages: [] } })
+    const res = await chat(CRED, { body: { model: AUTO_MODEL, messages: [] } })
     assert.equal(res.status, 401)
     assert.equal(res.headers.get('x-magpie-sign-in'), 'expired')
   } finally { plain.restore() }
 })
 
 test('chat：未登录 → 401 + 摘号头；请求体缺失 → 400（都不抛）', async () => {
-  const anon = await chat({}, { body: { model: 'm' } })
+  const anon = await chat({}, { body: { model: AUTO_MODEL } })
   assert.equal(anon.status, 401)
   assert.equal(anon.headers.get('x-magpie-sign-in'), 'expired')
 
@@ -708,7 +799,7 @@ test('chat 非 2xx 分流：其余 4xx/5xx 一律 provider_error，状态码保�
   for (const upstream of cases) {
     const stub = stubFetch(() => new Response(`upstream ${upstream}`, { status: upstream }))
     try {
-      const res = await chat(CRED, { body: { model: 'm', messages: [] } })
+      const res = await chat(CRED, { body: { model: AUTO_MODEL, messages: [] } })
       assert.equal(res.status, upstream, `上游 ${upstream} 应原样保留（只有 401/403 才改写成 401）`)
       assert.equal(res.headers.get('x-magpie-sign-in'), null, `上游 ${upstream} 不是登录态问题，不得摘号`)
       const body = await res.json()
@@ -721,19 +812,21 @@ test('chat 非 2xx 分流：其余 4xx/5xx 一律 provider_error，状态码保�
   // 网络层失败 → 503 provider_error（不是抛异常）
   const boom = stubFetch(() => { throw new TypeError('fetch failed') })
   try {
-    const res = await chat(CRED, { body: { model: 'm', messages: [] } })
+    const res = await chat(CRED, { body: { model: AUTO_MODEL, messages: [] } })
     assert.equal(res.status, 503)
     assert.match((await res.json()).error.message, /连不上网关/)
   } finally { boom.restore() }
 
-  // 成功分支不得读 body（读了流就没了）——用一次性流验证：交回宿主时仍可读
+  // 成功分支现在会解包 COSY 信封并重编成 chat.completion.chunk（不再原样透传）
   const ok = stubFetch(() => new Response('data: {"choices":[]}\n\n', {
     status: 200, headers: { 'content-type': 'text/event-stream' },
   }))
   try {
-    const res = await chat(CRED, { body: { model: 'm', stream: true, messages: [] } })
+    const res = await chat(CRED, { body: { model: AUTO_MODEL, stream: true, messages: [] } })
     assert.equal(res.status, 200)
-    assert.equal(await res.text(), 'data: {"choices":[]}\n\n', '成功响应必须原样、未被消费')
+    const text = await res.text()
+    assert.match(text, /"object":"chat\.completion\.chunk"/, '必须是宿主认的 chunk 形状')
+    assert.match(text, /data: \[DONE\]/, '必须以 [DONE] 收尾')
   } finally { ok.restore() }
 })
 
@@ -742,7 +835,7 @@ test('chat 非 2xx 分流：其余 4xx/5xx 一律 provider_error，状态码保�
 test('迁移锚点：目录与对话都打 gateway 的 /algo，不再出现 /api/v1 与 openapi.qoder.sh', async () => {
   const stub = stubFetch(({ url }) => (/agent_chat_generation/.test(url) ? new Response('ok', { status: 200 }) : json({ data: [] })))
   try {
-    await chat(CRED, { body: { model: 'm', messages: [] } })
+    await chat(CRED, { body: { model: AUTO_MODEL, messages: [] } })
     await catalog(CRED)
     // 两次调用都记在同一个 stub 里：分开建两个 stub 会互相覆盖
     const chatCall = stub.calls.find((c) => /agent_chat_generation/.test(c.url))
@@ -767,24 +860,24 @@ test('迁移锚点：目录与对话都打 gateway 的 /algo，不再出现 /api
 
 test('兜底目录：对象键序 = FALLBACK_MODEL_IDS 顺序，三条齐全', () => {
   // 这里**不抄 id 字面量**：抄一份就是一次漂移机会（本机显示层会改写长 id）。
-  assert.equal(FALLBACK_MODEL_IDS.length, 3, '上游 QWENWORK_MODELS 三条')
+  assert.equal(FALLBACK_MODEL_IDS.length, 3, '上游 QWENWORK_INTL_MODELS 三条')
   assert.deepEqual(Object.keys(fallbackModels), FALLBACK_MODEL_IDS, '对象键序 = 上游顺序')
   // 这里**不断言 sort() 的具体结果**：那取决于每个 id 的真实字节（首字符谁大谁小），
   // 而真实字节只有下面那条对上游逐字节比对的用例说了算。
 })
 
 test(
-  '兜底目录：三个 id 与上游 QWENWORK_MODELS 逐字节一致（防手抄/显示层改写漂移）',
+  '兜底目录：三个 id 与上游 QWENWORK_INTL_MODELS 逐字节一致（防手抄/显示层改写漂移）',
   { skip: !existsSync(UPSTREAM_PKG) },
   () => {
     // 本机显示层会把长 id 渲染成另一个名字：人眼读、终端打印都可能与真实字节不同。
     // 所以这里既不抄常量也不比「看起来一样」，直接用 hex 比字节。
     const text = readFileSync(UPSTREAM_PKG, 'utf8')
-    // 上游是数组 `QWENWORK_MODELS = [ { id: "…", … }, … ]`；对象形状也认。
+    // 上游是数组 `QWENWORK_INTL_MODELS = [ { id: "…", … }, … ]`；对象形状也认。
     // 切法必须按括号配对扫描：正则 `[\s\S]*?\n}` 会停在第一个条目的收尾行上，
     // 只拿到一条 —— 那不是「三条都对上了」，是三条里只看了一条。
-    const literal = /QWENWORK_MODELS\s*=\s*([[{])/.exec(text)
-    assert.ok(literal, '上游应有 QWENWORK_MODELS 字面量（= [ 或 = {）')
+    const literal = /QWENWORK_INTL_MODELS\s*=\s*([[{])/.exec(text)
+    assert.ok(literal, '上游应有 QWENWORK_INTL_MODELS 字面量（= [ 或 = {）')
     const openAt = literal.index + literal[0].length - 1
     const open = text[openAt]
     const close = open === '[' ? ']' : '}'
@@ -820,7 +913,7 @@ test(
       upstreamIds.map((id) => Buffer.from(id, 'utf8').toString('hex')),
       '顺序与字节都必须与上游一致。失败时下面两行就是真值，照上游那行改常量（别照显示层抄）：\n'
         + `  本仓 FALLBACK_MODEL_IDS: ${hex(FALLBACK_MODEL_IDS)}\n`
-        + `  上游 QWENWORK_MODELS   : ${hex(upstreamIds)}`,
+        + `  上游 QWENWORK_INTL_MODELS   : ${hex(upstreamIds)}`,
     )
   },
 )
@@ -884,7 +977,7 @@ test('渠道对象：id/displayName/login 别名/inactive/兜底目录来自上�
   assert.equal(qwenworkIntlChannel.login, qwenworkIntlChannel.beginLogin, '交办单里的 login 键')
   assert.deepEqual(qwenworkIntlChannel.checkin(), { outcome: 'inactive' }, '无签到端点 → inactive')
   assert.equal(typeof qwenworkIntlChannel.fallbackModels, 'object', 'fallbackModels 必须是对象（函数会被当空目录）')
-  assert.equal(Object.keys(qwenworkIntlChannel.fallbackModels).length, 3, '上游 QWENWORK_MODELS 三条')
+  assert.equal(Object.keys(qwenworkIntlChannel.fallbackModels).length, 3, '上游 QWENWORK_INTL_MODELS 三条')
   assert.equal(typeof qwenworkIntlChannel.catalog, 'function')
   assert.equal(typeof qwenworkIntlChannel.chat, 'function')
   assert.equal(typeof qwenworkIntlChannel.refresh, 'function')

@@ -55,17 +55,23 @@
 // `400 session_id is required`，两个都补才 200 SSE。宿主那边是 OpenAI 形状、
 // 不带这两个 ⇒ `chat()` 自己补 uuid，**已有的不覆盖**（见 `withRequestIdentity`）。
 //
+// ## 响应解包（chat）
+//
+// 上游回的是 **COSY 信封 SSE**（每个 `data:` 是 `{headers, body:"<内层 OpenAI chunk>",
+// statusCodeValue, statusCode}`，末帧 `data: [DONE]`），而且**无论 stream 真假都回
+// `text/event-stream`**。所以 `chat()` 自己解包：流式重编成 `chat.completion.chunk` SSE，
+// 非流式聚合成一个 `chat.completion`。信封内 `statusCodeValue != 200` 必须冒泡：
+// 模型不可用（正文含 "not available for this user"）→ 400 invalid_request 且**不**带
+// 摘号头；只有登录态类（401/403 非模型不可用）才带 `X-Magpie-Sign-In: expired`。
+//
 // ## 未验证（不许当成已完成）
 //
-// · **经由本渠道 `chat()` 的端到端还没跑过**：协议层已由群内在真机上验通 ——
-//   同一份凭据 + COSY 模块直打网关，补上两个字段后拿到 200 SSE（17 个 chunk、
-//   `X-Model-Name: qwen3.8-flash`）。但那是绕开本模块的探针，不是这里的代码跑出来的
-//   结果；真机跑通前不许声称可用（AGENTS §5）。
-// · SSE chunk 是否还要二次解码：未知 ⇒ chat **不碰响应正文**，原样透传给宿主。
 // · `deviceToken/poll` 的 200 响应体字段名（`access_token` / `accessToken`）与
 //   `deviceToken/refresh` 的响应形状：只核到状态码与「能换票」的结论，
 //   字段两种写法都认（见 `tokenOf`）。
 // · 国际站有没有签到/积分活动：未知，所以 `checkin` 是 inactive。
+// · 真机 chat 证据见 `tests/qwenwork-intl-stream.test.mjs` 与 `.git` 下的只读探针
+//   （不进包），以探针实跑输出为准，不以本注释为准。
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -159,7 +165,10 @@ const needsRelogin = (why) => Response.json(
 
 // ── 兜底目录 ──────────────────────────────────────────────────────────────
 //
-// id 取自上游 `QWENWORK_MODELS`（标准 / 高级 / Qwen3.8-Max 三条），显示名同源。
+// id 取自上游**国际站**表 `QWENWORK_INTL_MODELS`（`magpie-plugins/packages/qoder/index.mjs`，
+// 真机目录 `model/list` 的 `qwork` 组也正是这三条）。国际站的目录只有三段**路由池**：
+// auto / advanced / ultimate —— 公有云那套具名 id（flash / pro / Qwen3.8-Max…）打国际站
+// 一律 403「Model is not available for this user」（而且是 HTTP 200 + 信封内 403）。
 //
 // ⚠️ **这些 id 只能写在这一处，且真值只有上游说了算。** 本项目里已经实测到：
 // 同一个长 id，「人眼读到的」和「node 读到的字节」会对不上（组里一次排查中，终端
@@ -171,20 +180,16 @@ const needsRelogin = (why) => Response.json(
 //     「长 id 字面量全仓代码只出现一次」的门禁，注释里再抄一份也会让它红；
 //   · 排查时一律用 Buffer/hex 比对，不靠文本搜索：实测 `Select-String` 对长 id 报
 //     0 命中而文件里确实存在，人眼读、终端打印同样不可靠；
-//   · 判定权交给 `tests/qwenwork-intl.test.mjs` 的「与上游 QWENWORK_MODELS 逐字节
+//   · 判定权交给 `tests/qwenwork-intl.test.mjs` 的「与上游 QWENWORK_INTL_MODELS 逐字节
 //     一致」用例 —— 它按括号配对切出上游完整字面量，用 hex 逐条比。本机没有
-//     上游解包产物时这条会 skip（**skip 不等于通过**，那台机器上就没校验）。
+//     上游仓库时这条会 skip（**skip 不等于通过**，那台机器上就没校验）。
 //
-// 三条 id 的字节如需复核：跑那条用例，失败信息里同时打印本仓与上游两行 hex。
-//
-// `QWENWORK_MODELS` 本身不带上下文长度；`FALLBACK_CONTEXT` 取自同产物
-// `QWORK_FALLBACK_LISTING` 的 `max_input_tokens`（其注释说明是从公有云
-// 列表抄的、未逐条核过）—— 只当显示用的提示，别据此断言真实上限。
-const FALLBACK_CONTEXT = 131_072
+// `FALLBACK_CONTEXT` 取真机实测 `max_input_tokens`（三段均 180000）。
+const FALLBACK_CONTEXT = 180_000
 
-/** 与 `FALLBACK_MODEL_NAMES` 按下标一一对应，顺序即上游顺序。 */
-export const FALLBACK_MODEL_IDS = ['flash', 'pro', 'qwen3.8-max-preview']
-const FALLBACK_MODEL_NAMES = ['标准', '高级', 'Qwen3.8-Max']
+/** 与 `FALLBACK_MODEL_NAMES` 按下标一一对应，顺序即上游 `QWENWORK_INTL_MODELS` 顺序。 */
+export const FALLBACK_MODEL_IDS = ['qwork-auto', 'qwork-advanced', 'qwork-ultimate']
+const FALLBACK_MODEL_NAMES = ['Standard｜Qwen3.8-Flash', 'Pro', 'Flagship']
 
 export const fallbackModels = Object.fromEntries(
   FALLBACK_MODEL_IDS.map((id, index) => [
@@ -200,6 +205,27 @@ export const fallbackModels = Object.fromEntries(
     },
   ]),
 )
+
+// ── COSY 站点参数（对齐上游 qwenworkCommon，packages/qoder/index.mjs:2903-2921）──
+// 上游给国际站的取值：clientType 6、businessProduct/sessionType `qoder_work`、
+// modelScene `qwork`、cosyVersion `1.1.59`。本仓以前多处传 `{}`，落到 cosyHeaders 的
+// 默认值（10 / app / app / 1.1.69），头与上游不一致。测过：改成本值后真机仍通。
+// ⚠️ 若哪个头改完真机反而失败，以真机通过为准（见汇报）。
+export const QWENWORK_SITE = Object.freeze({
+  name: CHANNEL_ID,
+  clientType: '6',
+  businessProduct: 'qoder_work',
+  sessionType: 'qoder_work',
+  modelScene: 'qwork',
+  cosyVersion: '1.1.59',
+})
+
+// ── 目录缓存（chat 前置校验用）─────────────────────────────────────────────
+// `chat()` 发请求前要按实时目录匹配模型 id（对齐上游 :3497）。每次 chat 都拉一遍
+// 目录太贵，这里缓存 60 秒：`catalog()` 成功时写入，`chat()` 未命中缓存才现拉。
+const CATALOG_TTL_MS = 60_000
+const catalogMemo = new Map()
+const catalogKey = (credential) => `${nonEmpty(credential?.uid) ?? ''}|${String(credential?.access_token ?? '').slice(-8)}`
 
 // ── 到期判定 ──────────────────────────────────────────────────────────────
 
@@ -855,7 +881,7 @@ export async function catalog(credential) {
   let signed
   try {
     // GET 没有请求体，签名里的 body 就是空串（与匿名探针一致）
-    signed = cosyHeaders(url, account, '')
+    signed = cosyHeaders(url, account, '', QWENWORK_SITE)
   } catch (error) {
     debugLog(`qwenwork-intl: 造 COSY 头失败（${error?.message ?? error}），退兜底目录`)
     return { ...fallbackModels }
@@ -896,7 +922,167 @@ export async function catalog(credential) {
     }
   }
   // 远端一条都没认出（形状变了 / 401 / 空目录）→ 用兜底表，宁可少列不编 id
-  return Object.keys(models).length > 0 ? models : { ...fallbackModels }
+  const result = Object.keys(models).length > 0 ? models : { ...fallbackModels }
+  catalogMemo.set(catalogKey(credential), { at: Date.now(), models: result })
+  return result
+}
+
+/** 取目录（命中 60s 缓存才省一次请求；否则走 catalog()，它自己失败会退兜底表）。 */
+async function modelsForChat(credential) {
+  const hit = catalogMemo.get(catalogKey(credential))
+  if (hit !== undefined && Date.now() - hit.at < CATALOG_TTL_MS) return hit.models
+  return catalog(credential)
+}
+
+// ── COSY 信封解包（chat）──────────────────────────────────────────────────
+//
+// 真机实测：`/algo/.../agent_chat_generation` 回的是 **COSY 信封 SSE**，不是 OpenAI
+// SSE —— 每个 `data:` 行是 `{"headers":{…},"body":"<内层 OpenAI chunk 的 JSON 字符串>",
+// "statusCodeValue":200,"statusCode":"OK"}`，末帧是 `data: [DONE]`。内层 body 才是
+// `object=chat.completion.chunk`。而且**无论 `stream` 是不是 true，上游都回
+// `text/event-stream`**（`Accept: application/json` 不生效）⇒ 非流式也得我们解包聚合。
+//
+// 更隐蔽的一条：模型不可用时上游是 **HTTP 200 + 信封内 `statusCodeValue:403`**
+// （body 仅一百多字节）。只看 HTTP 码会把它当成功、宿主拿空答案。所以必须先拆信封、
+// 先认 `statusCodeValue`。
+
+/** 信封内「模型不可用」文案（403 但**不是**登录态问题）。 */
+const MODEL_UNAVAILABLE = /not available for this user|unknown or disabled model|model is not available/i
+
+/**
+ * 把整条 COSY 信封 SSE 解析成 `{ chunks, error, done, usage }`。
+ * `chunks` 是内层 OpenAI chunk 的 `delta` / `finish_reason` 序列（原始未改写）。
+ */
+export function parseCosyStream(text) {
+  const chunks = []
+  let error
+  let done = false
+  let usage
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!line.startsWith('data:')) continue
+    const payload = line.slice('data:'.length).trim()
+    if (payload === '') continue
+    if (payload === '[DONE]') { done = true; continue }
+    let env
+    try { env = JSON.parse(payload) } catch { continue }
+    const hasEnvelope = env !== null && typeof env === 'object' && 'statusCodeValue' in env
+    const innerRaw = hasEnvelope
+      ? (typeof env.body === 'string' ? env.body : '')
+      : payload // 兼容「上游直接回 OpenAI SSE」的形态
+    if (hasEnvelope && Number(env.statusCodeValue) !== 200) {
+      error = { status: Number(env.statusCodeValue), message: innerRaw || payload }
+      break
+    }
+    const inner = innerRaw.trim()
+    if (inner === '[DONE]') { done = true; continue }
+    if (inner === '') continue
+    let chunk
+    try { chunk = JSON.parse(inner) } catch { continue }
+    // 成功帧里夹带的拒绝（非 choices 而带 error / code+message）→ 整轮失败，别读成空答案
+    if (!Array.isArray(chunk?.choices) && (chunk?.error || (chunk?.code != null && chunk?.message))) {
+      error = { status: 502, message: inner }
+      break
+    }
+    if (Array.isArray(chunk?.choices)) {
+      const choice = chunk.choices[0]
+      if (choice !== undefined) {
+        chunks.push({ delta: choice.delta ?? {}, finishReason: choice.finish_reason ?? null })
+      }
+    }
+    if (chunk?.usage !== undefined) usage = chunk.usage
+  }
+  return { chunks, error, done, usage }
+}
+
+const normalizeUsage = (u) => ({
+  prompt_tokens: Number(u?.prompt_tokens ?? 0),
+  completion_tokens: Number(u?.completion_tokens ?? 0),
+  total_tokens: Number(u?.total_tokens ?? (Number(u?.prompt_tokens ?? 0) + Number(u?.completion_tokens ?? 0))),
+})
+
+/** 只保留 delta 的正文/思考/工具三段，拼成 chat.completion.chunk 的 SSE 文本。 */
+function cosyChunksToSse({ chunks, usage }) {
+  const frame = (payload) => `data: ${JSON.stringify(payload)}\n\n`
+  let out = ''
+  let finish = null
+  for (const c of chunks) {
+    const delta = {}
+    if (typeof c.delta.reasoning_content === 'string') delta.reasoning_content = c.delta.reasoning_content
+    if (typeof c.delta.content === 'string') delta.content = c.delta.content
+    if (Array.isArray(c.delta.tool_calls)) delta.tool_calls = c.delta.tool_calls
+    if (Object.keys(delta).length === 0 && c.finishReason === null) continue
+    out += frame({ object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: c.finishReason ?? null }] })
+    if (c.finishReason) finish = c.finishReason
+  }
+  const last = { object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: finish ?? 'stop' }] }
+  if (usage !== undefined) last.usage = normalizeUsage(usage)
+  out += frame(last)
+  out += 'data: [DONE]\n\n'
+  return out
+}
+
+/** 把整条流聚合成一个 `chat.completion`（非流式）。 */
+export function cosyChunksToChatCompletion({ chunks, usage }) {
+  let content = ''
+  let reasoning = ''
+  let finish = null
+  const toolCalls = []
+  for (const c of chunks) {
+    if (typeof c.delta.content === 'string') content += c.delta.content
+    if (typeof c.delta.reasoning_content === 'string') reasoning += c.delta.reasoning_content
+    for (const tc of Array.isArray(c.delta.tool_calls) ? c.delta.tool_calls : []) {
+      const i = Number(tc?.index ?? 0)
+      if (toolCalls[i] === undefined) toolCalls[i] = { id: '', type: 'function', function: { name: '', arguments: '' } }
+      const slot = toolCalls[i]
+      if (typeof tc.id === 'string' && tc.id !== '') slot.id = tc.id
+      if (typeof tc.function?.name === 'string' && tc.function.name !== '') slot.function.name = tc.function.name
+      if (typeof tc.function?.arguments === 'string') slot.function.arguments += tc.function.arguments
+    }
+    if (c.finishReason) finish = c.finishReason
+  }
+  const calls = toolCalls.filter((v) => v !== undefined)
+  const message = { role: 'assistant', content }
+  if (reasoning !== '') message.reasoning_content = reasoning
+  if (calls.length > 0) message.tool_calls = calls
+  return {
+    object: 'chat.completion',
+    choices: [{ index: 0, message, finish_reason: finish ?? (calls.length > 0 ? 'tool_calls' : 'stop') }],
+    ...(usage !== undefined ? { usage: normalizeUsage(usage) } : {}),
+  }
+}
+
+/**
+ * 信封内错误 → 错误 Response。
+ * · 模型不可用（正文命中）→ **400 invalid_request**，**不带** `X-Magpie-Sign-In`：
+ *   那是「这个账号没有这个模型」，不是登录态问题，带 expired 会让宿主白换号/白重登。
+ * · 401/403（非模型不可用）→ 401 + expired（这才是登录态）。
+ * · 402/429 → 原样透出（magpie 靠它换号/重试）。
+ */
+function envelopeErrorResponse(error) {
+  const message = String(error?.message ?? '')
+  if (MODEL_UNAVAILABLE.test(message)) {
+    return Response.json(
+      { error: { type: 'invalid_request', message: `模型在该账号不可用：${message.slice(0, 300)}` } },
+      { status: 400 },
+    )
+  }
+  const status = Number(error?.status)
+  if (status === 401 || status === 403) {
+    return Response.json(
+      { error: { type: 'provider_error', message: `登录态被拒绝（HTTP ${status}）：${message.slice(0, 300)}` } },
+      { status: 401, headers: { 'X-Magpie-Sign-In': 'expired' } },
+    )
+  }
+  if (status === 402 || status === 429) {
+    return Response.json(
+      { error: { type: 'provider_error', message: `上游返回 HTTP ${status}：${message.slice(0, 300)}` } },
+      { status },
+    )
+  }
+  return Response.json(
+    { error: { type: 'provider_error', message: `上游返回 HTTP ${Number.isFinite(status) && status > 0 ? status : 502}：${message.slice(0, 300)}` } },
+    { status: Number.isFinite(status) && status >= 400 ? status : 502 },
+  )
 }
 
 // ── chat ──────────────────────────────────────────────────────────────────
@@ -937,6 +1123,127 @@ export function withRequestIdentity(body) {
   return next
 }
 
+// ── 请求体对齐上游 `qoderBody`（packages/qoder/index.mjs:1493-1534）──────────
+//
+// 上游不是把宿主 OpenAI body 直发给网关，而是自己组装一份 agent_chat_generation
+// 的明文 body：request_set_id/chat_record_id/session_id、parameters、
+// business、agent_id/task_id/session_type、model_config、system、messages。
+// 真机用「直通 body」也能 200，但那只是「能通」；跨档位/推理参数不生效。
+// 这里照上游形状补齐，字段名与取值以 `qoderBody` 为准。
+
+const TASK_IDLE_MS = 2 * 60 * 60 * 1000
+const TASK_MAX = 512
+const TASKS = new Map()
+const taskNameOf = (prompt) => (prompt.length > 10 ? prompt.slice(0, 10) : prompt)
+
+/** 宿主消息内容 → 纯文本（string 直接用；数组取 type=text 的片段）。 */
+function textOfMessage(content) {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .filter((p) => p?.type === 'text' && typeof p.text === 'string')
+      .map((p) => p.text)
+      .join('')
+  }
+  return ''
+}
+
+/** 上游 `taskOf` 的简化版：同一 (session, 最后一条 user 消息) 复用同一个 task。 */
+function taskFor(sessionId, messages) {
+  const msgs = Array.isArray(messages) ? messages : []
+  let at = -1
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (msgs[i]?.role === 'user') { at = i; break }
+  }
+  const content = at < 0 ? null : textOfMessage(msgs[at].content)
+  const key = createHash('sha256').update(JSON.stringify([sessionId, at, content])).digest('hex')
+  const now = Date.now()
+  for (const [k, t] of TASKS) {
+    if (now - t.used > TASK_IDLE_MS) TASKS.delete(k)
+  }
+  let t = TASKS.get(key)
+  if (t !== undefined && now - t.used > TASK_IDLE_MS) t = undefined
+  TASKS.delete(key)
+  t ??= { id: randomUUID(), begin: now, answered: false, name: taskNameOf(content ?? '') }
+  t.used = now
+  TASKS.set(key, t)
+  while (TASKS.size > TASK_MAX) TASKS.delete(TASKS.keys().next().value)
+  return t
+}
+
+/**
+ * 由宿主 OpenAI 请求构造上游 `agent_chat_generation` 的明文 body。
+ *
+ * @param {object} host 宿主请求体（OpenAI 形状）
+ * @param {object} modelEntry 实时目录里该模型的一条（需带 `id`/`name`/`max_input_tokens`）
+ * @param {{requestId:string, sessionId:string}} ids 已由 `withRequestIdentity` 定好的标识
+ */
+export function buildQoderBody(host, modelEntry, { requestId, sessionId } = {}) {
+  const h = host !== null && typeof host === 'object' && !Array.isArray(host) ? host : {}
+  const messages = Array.isArray(h.messages) ? h.messages : []
+  const modelId = modelEntry.id
+  const explicitContext = Number(modelEntry.max_input_tokens) > 0
+    ? Number(modelEntry.max_input_tokens)
+    : (Number(modelEntry.limit?.context) > 0 ? Number(modelEntry.limit.context) : undefined)
+  const context = explicitContext ?? FALLBACK_CONTEXT
+
+  const systemText = messages
+    .filter((m) => m?.role === 'system' || m?.role === 'developer')
+    .map((m) => textOfMessage(m.content))
+    .filter((s) => s !== '')
+    .join('\n\n')
+
+  const thinking = h.enable_thinking === true || nonEmpty(h.reasoning_effort) !== undefined
+  const maxTokens = Number.isFinite(h.max_completion_tokens)
+    ? h.max_completion_tokens
+    : (Number.isFinite(h.max_tokens) ? h.max_tokens : 32_000)
+  const params = { enable_thinking: thinking, max_tokens: maxTokens }
+  if (modelEntry.is_reasoning === true && nonEmpty(h.reasoning_effort) !== undefined) {
+    params.reasoning_effort = h.reasoning_effort
+  }
+  params.context_length = context
+
+  const task = taskFor(sessionId, messages)
+
+  const body = {
+    request_id: requestId,
+    request_set_id: task.id,
+    chat_record_id: requestId,
+    session_id: sessionId,
+    parameters: params,
+    business: {
+      product: QWENWORK_SITE.businessProduct,
+      version: QWENWORK_SITE.cosyVersion,
+      type: 'agent',
+      id: task.id,
+      name: task.name,
+      begin_at: task.begin,
+      stage: task.answered ? 'processing' : 'start',
+    },
+    agent_id: 'agent_common',
+    task_id: 'common',
+    session_type: QWENWORK_SITE.sessionType,
+    model_config: {
+      key: modelId,
+      display_name: modelEntry.name ?? modelId,
+      format: 'openai',
+      is_vl: modelEntry.is_vl === true,
+      is_reasoning: modelEntry.is_reasoning === true,
+      api_key: '',
+      url: '',
+      source: 'system',
+      max_input_tokens: context,
+    },
+    messages,
+  }
+  // 调用方给过驼峰键的，原样保留（值已由 withRequestIdentity 搬进 snake_case）。
+  // 删驼峰会让调用方对不上号；上游不读它，多发一个键无害。
+  if (nonEmpty(h.requestId) !== undefined) body.requestId = requestId
+  if (nonEmpty(h.sessionId) !== undefined) body.sessionId = sessionId
+  if (systemText !== '') body.system = [{ type: 'text', text: systemText }]
+  return body
+}
+
 /**
  * 转发一次对话。
  *
@@ -948,12 +1255,9 @@ export function withRequestIdentity(body) {
  * 字母表编码成上线形态（`encodeBody`）。签名与 body 强绑定：发出去的串和签的串不同
  * ⇒ 403 `Signature invalid`（匿名探针复现过）。
  *
- * ⚠️ **经由本函数的端到端仍未跑过**。协议层在真机上已验通（同一份凭据 + COSY 模块
- *    直打网关：目录 200、补上 `request_id`/`session_id` 后 200 SSE、17 个 chunk、
- *    `X-Model-Name: qwen3.8-flash`），但那是绕开本模块的探针，不是这段代码跑出来的
- *    结果。在有人用 `hub-qwenwork-intl` 自己发一条之前，任何「可用」的说法都是假设。
- *    SSE 里的 chunk 是否还要二次解码同样未验证 —— 所以**不碰响应正文**，原样交给
- *    宿主（猜错的解码会把整条流毁掉，而透传至少不会更坏）。
+ * 响应是 COSY 信封 SSE（见 `parseCosyStream`）：本函数解包后，流式重编成
+ * `chat.completion.chunk` SSE、非流式聚合成 `chat.completion`；信封内错误码一律冒泡，
+ * 不把「200 + 信封内 403（模型不可用）」当成功交回去。
  */
 export async function chat(credential, request = {}) {
   if (nonEmpty(credential?.access_token) === undefined) {
@@ -972,39 +1276,55 @@ export async function chat(credential, request = {}) {
   const account = cosyAccountOf(credential)
   if (account === undefined) return needsRelogin('缺 uid 或 machineId')
 
-  const url = `${API_BASE}${CHAT_PATH}`
-  // 网关要 request_id / session_id（见 withRequestIdentity）；宿主给的可能是对象，
-  // 也可能已是 JSON 串（透传场景），两种都要补。
-  let prepared = body
+  // 宿主 body 可能是对象，也可能已是 JSON 串（透传场景）。两种都要解成对象再组装。
+  let host
   if (typeof body === 'string') {
-    try {
-      const parsed = JSON.parse(body)
-      const filled = withRequestIdentity(parsed)
-      if (filled !== parsed) prepared = JSON.stringify(filled)
-    } catch {
-      // 不是 JSON 就原样发：网关自己会回 400，比我们在这里猜格式更准确
-    }
+    try { host = JSON.parse(body) } catch { host = undefined }
   } else {
-    prepared = withRequestIdentity(body)
+    host = body
   }
-  const json = typeof prepared === 'string' ? prepared : JSON.stringify(prepared)
+  if (host === null || typeof host !== 'object' || Array.isArray(host)) {
+    return Response.json(
+      { error: { type: 'invalid_request', message: '请求体必须是 OpenAI chat 对象（含 model/messages）' } },
+      { status: 400 },
+    )
+  }
+
+  // 发请求前按实时目录匹配模型（对齐上游 :3497）：不在目录里直接 400，**不打上游**。
+  const requestedModel = nonEmpty(host.model)
+  const models = await modelsForChat(credential)
+  const resolved = requestedModel === undefined
+    ? undefined
+    : (models[requestedModel] ?? fallbackModels[requestedModel])
+  if (resolved === undefined) {
+    return Response.json(
+      { error: { type: 'invalid_request', message: `unknown or disabled model: ${requestedModel ?? ''}` } },
+      { status: 400 },
+    )
+  }
+  const modelEntry = { ...resolved, id: requestedModel }
+
+  // request_id / session_id：沿用 withRequestIdentity（已有的不覆盖，缺则补 uuid）
+  const identified = withRequestIdentity(host)
+  const qBody = buildQoderBody(host, modelEntry, {
+    requestId: identified.request_id,
+    sessionId: identified.session_id,
+  })
+  const wantStream = host.stream === true
+
+  const url = `${API_BASE}${CHAT_PATH}`
+  const json = JSON.stringify(qBody)
   const wire = encodeBody(json)
-  // 模型键与 stream 从**补完字段的那份**取：body 是 JSON 串时 `body?.model` 恒为
-  // undefined（那会让 X-Model-Key 丢失、非流式被按 SSE 回包）。
-  const asObject = typeof prepared === 'string'
-    ? (() => { try { return JSON.parse(prepared) } catch { return undefined } })()
-    : prepared
-  const modelKey = nonEmpty(asObject?.model)
   let signed
   try {
     signed = chatHeaders(
       url,
       account,
       wire,
-      {},
+      QWENWORK_SITE,
       {
-        ...(modelKey !== undefined ? { key: modelKey } : {}),
-        ...(nonEmpty(asObject?.model_source) !== undefined ? { source: asObject.model_source } : {}),
+        key: requestedModel,
+        ...(nonEmpty(host.model_source) !== undefined ? { source: host.model_source } : {}),
       },
     )
   } catch (error) {
@@ -1022,7 +1342,7 @@ export async function chat(credential, request = {}) {
       headers: {
         ...CLIENT_HEADERS,
         ...signed,
-        ...(asObject?.stream === true ? {} : { Accept: 'application/json' }),
+        ...(wantStream ? {} : { Accept: 'application/json' }),
       },
       body: wire,
       ...(request?.signal !== undefined ? { signal: request.signal } : {}),
@@ -1034,42 +1354,69 @@ export async function chat(credential, request = {}) {
     )
   }
 
-  // 成功：**绝不读 body**（读了流就没了），原样交给宿主
-  if (response.ok) return response
-
   const text = await response.text().catch(() => '')
-  // 403 `{"code":"101","message":"Signature invalid"}` 是**我们**的签名错了（body 与
-  // 签的串不一致 / 时钟偏了），不是登录态问题 —— 摘号会让用户白重登一次也没用。
-  if (/signature\s+invalid/i.test(text) || /"code"\s*:\s*"?101"?/.test(text)) {
-    return Response.json(
-      {
-        error: {
-          type: 'upstream_error',
-          code: 'signature_invalid',
-          message: `COSY 签名被上游拒绝（HTTP ${response.status}）：${text.slice(0, 300)}`
-            + '——这是签名/请求体不一致，换账号与重登都无效。',
+
+  // HTTP 层非 2xx（少见：网关多数时候是 200 + 信封内错误码）
+  if (!response.ok) {
+    // 403 `{"code":"101","message":"Signature invalid"}` 是**我们**的签名错了（body 与
+    // 签的串不一致 / 时钟偏了），不是登录态问题 —— 摘号会让用户白重登一次也没用。
+    if (/signature\s+invalid/i.test(text) || /"code"\s*:\s*"?101"?/.test(text)) {
+      return Response.json(
+        {
+          error: {
+            type: 'upstream_error',
+            code: 'signature_invalid',
+            message: `COSY 签名被上游拒绝（HTTP ${response.status}）：${text.slice(0, 300)}`
+              + '——这是签名/请求体不一致，换账号与重登都无效。',
+          },
         },
-      },
-      { status: 502 },
-    )
-  }
-  if (response.status === 401 || response.status === 403) {
-    return Response.json(
-      { error: { type: 'provider_error', message: `登录态被拒绝（HTTP ${response.status}）：${text.slice(0, 300)}` } },
-      { status: 401, headers: { 'X-Magpie-Sign-In': 'expired' } },
-    )
-  }
-  // 402/429 原样透出：magpie 靠这两个码换号 / 重试
-  if (response.status === 402 || response.status === 429) {
+        { status: 502 },
+      )
+    }
+    if (response.status === 401 || response.status === 403) {
+      return Response.json(
+        { error: { type: 'provider_error', message: `登录态被拒绝（HTTP ${response.status}）：${text.slice(0, 300)}` } },
+        { status: 401, headers: { 'X-Magpie-Sign-In': 'expired' } },
+      )
+    }
+    // 402/429 原样透出：magpie 靠这两个码换号 / 重试
+    if (response.status === 402 || response.status === 429) {
+      return Response.json(
+        { error: { type: 'provider_error', message: `上游返回 HTTP ${response.status}：${text.slice(0, 300)}` } },
+        { status: response.status },
+      )
+    }
     return Response.json(
       { error: { type: 'provider_error', message: `上游返回 HTTP ${response.status}：${text.slice(0, 300)}` } },
-      { status: response.status },
+      { status: response.status >= 400 ? response.status : 502 },
     )
   }
-  return Response.json(
-    { error: { type: 'provider_error', message: `上游返回 HTTP ${response.status}：${text.slice(0, 300)}` } },
-    { status: response.status >= 400 ? response.status : 502 },
-  )
+
+  // 200：可能是正常信封流，也可能是「200 + 信封内 403（模型不可用）」——先拆信封
+  const parsed = parseCosyStream(text)
+  if (parsed.error !== undefined) return envelopeErrorResponse(parsed.error)
+
+  // 一条 chunk 都没解析出来：上游也可能直接回 OpenAI SSE/JSON（兜底，不当成空答案）
+  if (parsed.chunks.length === 0) {
+    const direct = (() => { try { return JSON.parse(text) } catch { return parseMaybeEncoded(text) } })()
+    if (direct !== null && typeof direct === 'object') {
+      if (direct.error !== undefined) {
+        const msg = String(direct.error?.message ?? direct.error)
+        return envelopeErrorResponse({ status: MODEL_UNAVAILABLE.test(msg) ? 400 : 502, message: msg })
+      }
+      if (Array.isArray(direct.choices)) return Response.json(direct, { status: 200 })
+    }
+  }
+
+  // 流式：把解出来的内层 chunk 重新编成 OpenAI `chat.completion.chunk` SSE + 末帧 [DONE]
+  if (wantStream) {
+    return new Response(cosyChunksToSse(parsed), {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' },
+    })
+  }
+  // 非流式：上游同样回 SSE，这里聚合成一个 chat.completion
+  return Response.json(cosyChunksToChatCompletion(parsed), { status: 200 })
 }
 
 // ── 渠道对象 ──────────────────────────────────────────────────────────────

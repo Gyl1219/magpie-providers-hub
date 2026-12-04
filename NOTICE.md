@@ -24,7 +24,7 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 协议细节来自对**公开 Web 端点**的实测观察（请求路径、参数、响应结构），
 不是逆向任何客户端二进制，也不分发任何第三方代码。
 
-随包 14 条渠道的协议来源与推理端点（端点按源码实际，`{…}` 表示运行时拼的基址）：
+随包 15 条渠道的协议来源与推理端点（端点按源码实际，`{…}` 表示运行时拼的基址）：
 
 | 渠道 | 归属 | 登录 | 推理端点 |
 |---|---|---|---|
@@ -38,6 +38,7 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 | `qiniu` | 七牛云 MaaS | 粘贴 `sk-`（可选 AK/SK 读用量） | `{base}/chat/completions`（OpenAI 兼容，Bearer） |
 | `marvis` | 腾讯 Marvis | QQ / 微信隔离浏览器 OAuth | `yybadaccess.3g.qq.com/v1/chat/completions`（`Ual-Access-*` 头，无签名） |
 | `today` / `today-intl` | Today（国内 / 国际） | 粘贴会话 Cookie | `{apiBase}/v1/messages` + 轮询（**非** OpenAI 兼容，见下） |
+| `qwenwork-intl` | 千问办公（国际版，qwenwork.ai） | 包装器设备流：浏览器内完成登录，插件轮询取票（对话已真机跑通；整条登录/续期尚未真机验证） | `{gateway}/algo/api/v2/service/pro/sse/agent_chat_generation`（COSY 信封 SSE，`/algo/*` 需 COSY 签名） |
 
 `hub-marvis` 只保留 QQ/微信隔离浏览器 OAuth 与轮换 refresh；
 不包含读取其它进程内存或导入本机登录态的实现。新域名与 OAuth app id 待 maintainer 确认，

@@ -37,6 +37,7 @@ const {
   qiniuReadCredentials,
   qiniuResolveUpstreamId,
   qiniuResetModelCache,
+  qiniuSanitizeToolSchema,
 } = await import('../src/qiniu.mjs')
 
 test.after(() => {
@@ -306,6 +307,82 @@ test('对话：未登录 / 缺模型 / 连不上 都给明确错误（不抛）'
     const broken = await qiniuChannel.chat(CRED, { body: { model: 'kimi-k3', messages: [] } })
     assert.equal(broken.status, 502)
     assert.match((await broken.json()).error.message, /连接七牛云失败/)
+  } finally {
+    stub.restore()
+  }
+})
+
+// ── 工具 schema 规范化（issue #217：tools[].parameters 原样透传上游恒 400）──
+
+test('工具 schema：{} / 裸 schema ⇒ 补 type:object + properties:{}', () => {
+  const empty = qiniuSanitizeToolSchema({})
+  assert.equal(empty.type, 'object')
+  assert.deepEqual(empty.properties, {})
+  const bare = qiniuSanitizeToolSchema({ description: '一个对象' })
+  assert.equal(bare.type, 'object')
+  assert.deepEqual(bare.properties, {})
+})
+
+test('工具 schema：带约束关键字但无 type 的不得被强加 type:object（否则误拒合法输入）', () => {
+  const p = qiniuSanitizeToolSchema({ minimum: 0 })
+  assert.equal(p.type, undefined)
+  assert.equal(p.minimum, 0)
+})
+
+test('工具 schema：object 缺 properties 补 {}；array 缺 items 补；type 数组形态也认', () => {
+  assert.deepEqual(qiniuSanitizeToolSchema({ type: 'object' }).properties, {})
+  assert.ok(qiniuSanitizeToolSchema({ type: 'array' }).items, 'array 缺 items 要补')
+  const nullable = qiniuSanitizeToolSchema({ type: ['object', 'null'] })
+  assert.deepEqual(nullable.properties, {}, '数组形态 type 也要补 properties')
+})
+
+test('工具 schema：根级 $schema/$id 剥掉，但嵌套层 $id 不剥（改相对 $ref 基准）', () => {
+  const p = qiniuSanitizeToolSchema({ $schema: 'http://json-schema.org/draft-07/schema#', $id: 'root', type: 'object', properties: {} })
+  assert.equal(p.$schema, undefined)
+  assert.equal(p.$id, undefined)
+  const nested = qiniuSanitizeToolSchema({ type: 'object', properties: { a: { type: 'string', $id: 'keep-me' } } })
+  assert.equal(nested.properties.a.$id, 'keep-me', '嵌套 $id 必须保留')
+})
+
+test('工具 schema：递归到嵌套 properties / $defs / 数组 items；pattern 的 \\0 → \\x00', () => {
+  const p = qiniuSanitizeToolSchema({
+    type: 'object',
+    properties: { inner: { type: 'object' } }, // 嵌套缺 properties 要补
+    $defs: { X: { type: 'object' } },          // $defs 里的也要补（zod 常是根 $ref + $defs）
+  })
+  assert.deepEqual(p.properties.inner.properties, {})
+  assert.deepEqual(p.$defs.X.properties, {})
+  const arr = qiniuSanitizeToolSchema({ type: 'array', items: { type: 'object' } })
+  assert.deepEqual(arr.items.properties, {})
+  const pat = qiniuSanitizeToolSchema({ type: 'string', pattern: 'a\\0b' })
+  assert.equal(pat.pattern, 'a\\x00b', 'pattern 里的字面 \\0 → \\x00')
+})
+
+test('工具 schema：未变化时返回原对象（结构共享），不深拷贝', () => {
+  const good = { type: 'object', properties: { a: { type: 'string' } } }
+  assert.equal(qiniuSanitizeToolSchema(good), good)
+})
+
+test('对话：tools[].function.parameters 发出前已规范化；无 parameters 的 tool 不补空 schema', async () => {
+  const stub = stubFetch([{
+    match: '/chat/completions',
+    respond: () => new Response('data: ok\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  }])
+  try {
+    await qiniuChannel.chat(CRED, {
+      body: {
+        model: 'kimi-k3',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [
+          { type: 'function', function: { name: 'f1', parameters: {} } },
+          { type: 'function', function: { name: 'f2' } },
+        ],
+      },
+    })
+    const sent = JSON.parse(stub.calls[0].body)
+    assert.equal(sent.tools[0].function.parameters.type, 'object', '空 parameters 应补成 object')
+    assert.deepEqual(sent.tools[0].function.parameters.properties, {})
+    assert.equal('parameters' in sent.tools[1].function, false, '无 parameters 的 tool 不得补空 schema')
   } finally {
     stub.restore()
   }

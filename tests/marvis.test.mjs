@@ -29,6 +29,9 @@ if (!existsSync(MARVIS_URL)) {
     marvisUalSignature,
     marvisLlmHeaders,
     marvisSanitizeChatBody,
+    marvisErrorBodyOf,
+    marvisBusinessCode,
+    marvisIsTransientInvalidParameter,
   } = await import(MARVIS_URL.href)
 
   /** 竖线凭据一行（parseCredential 的推荐形态） */
@@ -363,6 +366,70 @@ if (!existsSync(MARVIS_URL)) {
       assert.equal(res.status, 500)
       assert.equal(await res.text(), 'oops')
     })
+  })
+
+  test('错误分流：3000101 瞬时参数抖动 → 503 可换号重试（不是 400 咬死、不是限流）', async () => {
+    const { impl } = recorder(() => json({ code: 3000101, msg: 'invalid parameter' }, 400))
+    await withMockFetch(impl, async () => {
+      const res = await marvisChannel.chat(ACCT, { body: { model: 'deepseek-v4-pro-external', messages: [] } })
+      assert.equal(res.status, 503, '必须可重试/换号（503），不能像 4130001 那样 400 咬死')
+      const error = (await res.json()).error
+      assert.equal(error.code, 'upstream_transient_invalid_parameter')
+      assert.match(error.message, /3000101/)
+      assert.match(error.message, /invalid parameter/)
+      assert.ok(!/均受限/.test(error.message), '不得落成「所有账号均受限」')
+      assert.ok(!/额度已用尽|额度用尽/.test(error.message), '不得让用户以为额度没了')
+    })
+  })
+
+  test('错误分流：3000101 换号后第二次成功（宿主重试另一账号即可翻盘）', async () => {
+    const first = recorder(() => json({ code: 3000101, msg: 'invalid parameter' }, 400))
+    await withMockFetch(first.impl, async () => {
+      const res1 = await marvisChannel.chat(ACCT, { body: { model: 'deepseek-v4-pro-external', messages: [] } })
+      assert.equal(res1.status, 503, '第一个号 3000101 ⇒ 503（宿主换号）')
+    })
+    const second = recorder(() => new Response('data: ok\n\n', { status: 200, headers: { 'content-type': 'text/plain' } }))
+    await withMockFetch(second.impl, async () => {
+      const res2 = await marvisChannel.chat(ACCT, { body: { model: 'deepseek-v4-pro-external', messages: [] } })
+      assert.equal(res2.status, 200, '第二个号成功')
+    })
+  })
+
+  test('错误分流：全池都 3000101 ⇒ 每次 503 且不含「均受限」（本仓无池循环，靠宿主 failover）', async () => {
+    const { impl, calls } = recorder(() => json({ code: 3000101, msg: 'invalid parameter' }, 400))
+    await withMockFetch(impl, async () => {
+      for (let i = 0; i < 2; i += 1) {
+        const res = await marvisChannel.chat(ACCT, { body: { model: 'deepseek-v4-pro-external', messages: [] } })
+        assert.equal(res.status, 503)
+        const error = (await res.json()).error
+        assert.equal(error.code, 'upstream_transient_invalid_parameter')
+        assert.match(error.message, /invalid parameter/)
+        assert.ok(!/均受限/.test(error.message))
+      }
+      assert.equal(calls.length, 2, '每个号各打一次（宿主据此换号）')
+    })
+  })
+
+  test('错误分流：4130001 无效模型id → 400 咬死（不换号、不当瞬时抖动）', async () => {
+    const { impl, calls } = recorder(() => json({ code: 4130001, msg: '无效模型id' }, 400))
+    await withMockFetch(impl, async () => {
+      const res = await marvisChannel.chat(ACCT, { body: { model: 'deepseek-v4-pro-external', messages: [] } })
+      assert.equal(res.status, 400, '4130001 必须 400 咬死，不能 503 换号')
+      const error = (await res.json()).error
+      assert.equal(error.code, 'invalid_request')
+      assert.match(error.message, /4130001/)
+      assert.equal(calls.length, 1)
+    })
+  })
+
+  test('分类函数：3000101 瞬时 / 4130001 非瞬时 / 普通 400 非瞬时 / 包装前缀可还原', () => {
+    assert.equal(marvisIsTransientInvalidParameter('{"code":3000101,"msg":"invalid parameter"}'), true)
+    assert.equal(marvisIsTransientInvalidParameter('marvis: HTTP 400 — {"code":3000101,"msg":"invalid parameter"}'), true, '包装前缀要剥掉再取码')
+    assert.equal(marvisIsTransientInvalidParameter('{"code":4130001,"msg":"无效模型id"}'), false)
+    assert.equal(marvisIsTransientInvalidParameter('{"code":1234567,"msg":"bad field"}'), false)
+    assert.equal(marvisIsTransientInvalidParameter('not json'), false)
+    assert.equal(marvisBusinessCode('{"code":"3000101"}'), 3000101, '字符串码也认')
+    assert.equal(marvisErrorBodyOf('marvis: HTTP 400 — {"a":1}'), '{"a":1}')
   })
 
   test('凭据坏 → 401 Response，不抛（checkpoint 3 可达面）', async () => {

@@ -561,6 +561,38 @@ const AUTH_EXPIRED = /4100403|登录态过期|未登录/
 //   magpie 停下，而不是像 unknown 那样 403 原样透出让宿主每轮重打。
 const INVALID_REQUEST = /4100406|非法请求/
 
+// 3000101「invalid parameter」是上游**随机瞬时抖动**（不是报文非法）：同一 body 重放
+// 多账号/多次可成功（上游 2026-11-17 实证：同 body 重放 11 账号 11/11、同号连发 30/30
+// 全 200），换号 + 重发能翻盘，绝不能像 4130001「无效模型id」那样一口咬死。
+const TRANSIENT_INVALID_PARAMETER_CODES = [3000101]
+
+/** 从响应体抽 Marvis 业务码（`{"code":4100403,...}`）；非 JSON / 无 code 返回 undefined。 */
+function marvisBusinessCode(body) {
+  try {
+    const data = JSON.parse(body)
+    if (typeof data.code === 'number' && Number.isFinite(data.code)) return data.code
+    if (typeof data.code === 'string' && data.code.trim() !== '') {
+      const parsed = Number(data.code)
+      return Number.isFinite(parsed) ? parsed : undefined
+    }
+  } catch {
+    /* 非 JSON */
+  }
+  return undefined
+}
+
+/** `marvis: HTTP 400 — {…}` 包装消息 → 原始响应体（直接 parse 会因前缀不是 JSON 丢业务码）。 */
+function marvisErrorBodyOf(message) {
+  const matched = /^marvis: HTTP \d{3} — ([\s\S]*)$/.exec(message)
+  return matched?.[1] ?? message
+}
+
+/** 该错误是否属于「上游瞬时参数抖动」（值得换号/重发，不是额度/限流）。 */
+function isTransientMarvisInvalidParameter(message) {
+  const code = marvisBusinessCode(marvisErrorBodyOf(message))
+  return code !== undefined && TRANSIENT_INVALID_PARAMETER_CODES.includes(code)
+}
+
 function errorResponse(status, code, message, headers = {}) {
   return new Response(JSON.stringify({ error: { type: 'upstream_error', code, message } }), {
     status,
@@ -722,6 +754,27 @@ async function chat(acct, request, opts = {}) {
         + `单凭这条文案推不出是账号、设备还是槽位被拦；本机一次实测里换账号、换槽位、`
         + `换请求头形态均无改善，所以别把重试当解法——继续拿真账号试只会消耗信任度，`
         + `直接报故障等上游处理。`,
+    )
+  }
+  // 3000101：上游随机瞬时参数抖动 —— 不是额度/限流问题，换号（或重发）可翻盘。
+  //   本仓 chat() 每次只拿一个凭据、账号池与 failover 在 magpie 宿主侧，所以用
+  //   503（可重试/换号，且**不会**像 402/429 那样被标成额度/限流并把号 rest 30 分钟）
+  //   表达「换个号或重发即可」，而不是像 4100406 那样当报文错误 400 一口咬死。
+  if (isTransientMarvisInvalidParameter(text)) {
+    return errorResponse(
+      503,
+      'upstream_transient_invalid_parameter',
+      `Marvis 上游瞬时参数错误（3000101 invalid parameter）：${text.slice(0, 200)}。`
+        + `这是上游随机抖动、不是额度或限流问题（服务器对同一报文重放常常成功），`
+        + `换号或重试即可，请勿当作额度/限流问题处理。`,
+    )
+  }
+  // 4130001「无效模型id」：换号无益，一口咬死 400（不换号、不自愈）。
+  if (marvisBusinessCode(text) === 4130001) {
+    return errorResponse(
+      400,
+      'invalid_request',
+      `上游判模型/参数非法（4130001，不换账号也不会自愈）：${text.slice(0, 300)}`,
     )
   }
   if (MODEL_ISSUE.test(text) || response.status === 404) {
@@ -2137,6 +2190,9 @@ export {
   rewriteIdentityMessages as marvisRewriteIdentityMessages,
   dropEmptyTools as marvisDropEmptyTools,
   syntheticUskey as marvisSyntheticUskey,
+  marvisErrorBodyOf as marvisErrorBodyOf,
+  marvisBusinessCode as marvisBusinessCode,
+  isTransientMarvisInvalidParameter as marvisIsTransientInvalidParameter,
   CHAT_URL as MARVIS_CHAT_URL,
   WALLET_URL as MARVIS_WALLET_URL,
   BASE as MARVIS_BASE,

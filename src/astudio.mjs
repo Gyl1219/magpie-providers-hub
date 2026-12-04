@@ -53,6 +53,11 @@ const AUTH_BASE = 'https://agent.xfyun.cn/xingchen-studio'
 const SSO_BASE = 'https://sso.xfyun.cn'
 
 const CHAT_PATH = '/model-gateway/v1/chat/completions'
+// ⚠️⚠️ 推理改走 Responses 协议（上游 8d955cc3a3 / 2026-11-16 实测）：同一基址下的
+//    `/chat/completions` 恒 404 `API endpoint not found`，只有 `/responses` 通。
+//    推理模型的请求体是 {model,input,instructions,…}，流是 Responses 事件，需翻译回
+//    OpenAI chat chunk 交给宿主（见 astudioResponsesToChatSse）。
+const RESPONSES_PATH = '/model-gateway/v1/responses'
 const CATALOG_PATH = '/api/v1/model-manager/models'
 const BOT_CONFIGS_PATH = '/bot/models/configs'
 const INIT_APP_PATH = '/tenant-app/v2/init-app'
@@ -66,6 +71,29 @@ const WECHAT_FD_ALPHABET = 'ABCDEFGHJKMNPQRSTWXYZabcdefhijkmnprstwxyz23456789'
 
 const REQUEST_TIMEOUT_MS = 30_000
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000
+
+/**
+ * 目录里「假模型」前缀 —— `zhipu/*` 是 `clientType`/`studioVersion` 请求头触发的
+ * 目录副作用，不是真模型；推理网关不认它们（连接被切断，账本里大量失败）。
+ * 按**前缀**剔除而不是具体 id（上游 91adb71b85 / GitHub #190）。
+ */
+export function isAstudioUnsupportedModelId(id) {
+  return typeof id === 'string' && id.toLowerCase().startsWith('zhipu/')
+}
+
+/** 推理档位模型登记：id → 是否推理（远端 `supported_reasoning_levels` 非空）。fetchCatalog 填充。 */
+const reasoningModelFlags = new Map()
+
+/**
+ * chat 据此分流：已登记 → 按登记结果（远端 supported_reasoning_levels 是否非空）；
+ * 未登记（无目录/兜底表）→ 按**非推理**处理，走既有 chat/completions 路径（保守，
+ * 不改变未拉目录时的旧行为）。
+ */
+export function isAstudioReasoningModel(modelId) {
+  const id = String(modelId ?? '')
+  if (reasoningModelFlags.has(id)) return reasoningModelFlags.get(id)
+  return false
+}
 
 /** Cookie 四字段串：驼峰+蛇形**同值各发一次**，少一个命中不同校验分支。 */
 function cookieHeader(credential) {
@@ -791,6 +819,10 @@ async function fetchCatalog(credential) {
       : (typeof row?.model === 'string' ? row.model : (typeof row?.id === 'string' ? row.id : ''))
     if (id.length === 0 || id.startsWith('builtin/')) continue
     if (row?.supported_in_api === false) continue
+    // ★ 剔除目录头副作用产生的假模型 zhipu/*（网关不认，上游 91adb71b85 / GH #190）。
+    if (isAstudioUnsupportedModelId(id)) continue
+    // 登记推理能力（决定 chat 走 /responses 还是 /chat/completions）。
+    reasoningModelFlags.set(id, Array.isArray(row?.supported_reasoning_levels) && row.supported_reasoning_levels.length > 0)
     models[id] = {
       name: typeof row?.display_name === 'string' && row.display_name.length > 0 ? row.display_name : id,
       limit: {
@@ -814,6 +846,295 @@ async function fetchCatalog(credential) {
     }
   }
   return models
+}
+
+// ── Responses 协议（推理模型专用；上游 8d955cc3a3 移植）────────────────────
+
+/** `builtin/<base64>` 是 acode 内部别名，发推理端 404 model_not_found ⇒ 剥成裸 slug。 */
+function bareSlugOf(slug) {
+  const s = String(slug ?? '')
+  if (!s.startsWith('builtin/')) return s
+  try {
+    const decoded = Buffer.from(s.slice('builtin/'.length).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')
+    if (decoded.length > 0 && !decoded.includes('\u0000') && !decoded.includes('/')) return decoded
+  } catch { /* 解不出就原样 */ }
+  return s
+}
+
+/** chat `content`（字符串或部件数组）→ 纯文本。 */
+function responsesText(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter((part) => part !== null && typeof part === 'object')
+    .filter((part) => part.type === 'text')
+    .map((part) => (typeof part.text === 'string' ? part.text : ''))
+    .join('')
+}
+
+/** user 消息部件 → Responses 部件（图片走 input_image；本家模型全 text-only）。 */
+function responsesUserParts(content) {
+  if (typeof content === 'string') return content.length > 0 ? [{ type: 'input_text', text: content }] : []
+  if (!Array.isArray(content)) return []
+  const parts = []
+  for (const part of content) {
+    if (part === null || typeof part !== 'object') continue
+    if (part.type === 'text' && typeof part.text === 'string' && part.text.length > 0) {
+      parts.push({ type: 'input_text', text: part.text })
+      continue
+    }
+    if (part.type === 'image_url') {
+      const image = part.image_url
+      const url = typeof image === 'string' ? image
+        : (image !== null && typeof image === 'object' && typeof image.url === 'string' ? image.url : '')
+      if (url.length > 0) parts.push({ type: 'input_image', image_url: url })
+    }
+  }
+  return parts
+}
+
+/**
+ * chat 形状消息 → Responses `input[]` 条目 + `instructions`。
+ * - user → {role:'user',content:[{type:'input_text'}…]}
+ * - assistant 正文 → {role:'assistant',content:[{type:'output_text'}]}；其 tool_calls → {type:'function_call',call_id,name,arguments}
+ * - tool → {type:'function_call_output',call_id,output}
+ * - system → 收进 instructions（不进 input）
+ */
+export function astudioResponsesInputItems(messages) {
+  const items = []
+  const instructions = []
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (message === null || typeof message !== 'object') continue
+    const role = typeof message.role === 'string' ? message.role : ''
+    if (role === 'system') {
+      const text = responsesText(message.content)
+      if (text.length > 0) instructions.push(text)
+      continue
+    }
+    if (role === 'assistant') {
+      const text = responsesText(message.content)
+      if (text.length > 0) items.push({ role: 'assistant', content: [{ type: 'output_text', text }] })
+      for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+        if (call === null || typeof call !== 'object') continue
+        const fn = call.function !== null && typeof call.function === 'object' ? call.function : undefined
+        const name = typeof fn?.name === 'string' ? fn.name : ''
+        if (name.length === 0) continue // 空名字工具调用必须剔除
+        items.push({
+          type: 'function_call',
+          call_id: typeof call.id === 'string' ? call.id : '',
+          name,
+          arguments: typeof fn?.arguments === 'string' ? fn.arguments : '',
+        })
+      }
+      continue
+    }
+    if (role === 'tool') {
+      items.push({
+        type: 'function_call_output',
+        call_id: typeof message.tool_call_id === 'string' ? message.tool_call_id : '',
+        output: responsesText(message.content),
+      })
+      continue
+    }
+    const parts = responsesUserParts(message.content)
+    if (parts.length > 0) items.push({ role: 'user', content: parts })
+  }
+  return { items, instructions }
+}
+
+/** OpenAI chat tools → Responses 扁平 tools（`{type:'function',name,…}`，不嵌 function）。 */
+export function flattenAstudioToolsForResponses(tools) {
+  return (Array.isArray(tools) ? tools : []).map((tool) => {
+    const fn = tool?.function !== null && typeof tool?.function === 'object' ? tool.function : {}
+    return {
+      type: 'function',
+      ...(typeof fn.name === 'string' ? { name: fn.name } : {}),
+      ...(typeof fn.description === 'string' && fn.description.length > 0 ? { description: fn.description } : {}),
+      ...(fn.parameters !== undefined ? { parameters: fn.parameters } : {}),
+    }
+  })
+}
+
+/** 构造 `POST {base}/responses` 请求体（省略即用默认；`reasoning:{effort}` 显式发）。 */
+export function buildAstudioResponsesRequest(input) {
+  const source = []
+  if (typeof input.system === 'string' && input.system.length > 0) source.push({ role: 'system', content: input.system })
+  for (const message of Array.isArray(input.messages) ? input.messages : []) source.push(message)
+  const { items, instructions } = astudioResponsesInputItems(source)
+  const body = { model: bareSlugOf(input.model), input: items, stream: input.stream === true }
+  if (typeof input.user === 'string' && input.user.length > 0) body.user = input.user
+  if (instructions.length > 0) body.instructions = instructions.join('\n\n')
+  if (Array.isArray(input.tools) && input.tools.length > 0) body.tools = input.tools
+  if (typeof input.temperature === 'number') body.temperature = input.temperature
+  if (typeof input.maxTokens === 'number') body.max_output_tokens = input.maxTokens
+  if (Array.isArray(input.stop) && input.stop.length > 0) body.stop = input.stop
+  if (typeof input.reasoningEffort === 'string' && input.reasoningEffort.length > 0) body.reasoning = { effort: input.reasoningEffort }
+  return body
+}
+
+/** Responses usage → OpenAI usage（cached/reasoning 细项按需带）。 */
+function responsesUsageToOpenAi(rawUsage) {
+  if (rawUsage === null || typeof rawUsage !== 'object') return undefined
+  const inputTokens = typeof rawUsage.input_tokens === 'number' ? rawUsage.input_tokens : 0
+  const outputTokens = typeof rawUsage.output_tokens === 'number' ? rawUsage.output_tokens : 0
+  const details = rawUsage.input_tokens_details !== null && typeof rawUsage.input_tokens_details === 'object' ? rawUsage.input_tokens_details : undefined
+  const outputDetails = rawUsage.output_tokens_details !== null && typeof rawUsage.output_tokens_details === 'object' ? rawUsage.output_tokens_details : undefined
+  const cachedTokens = typeof details?.cached_tokens === 'number' ? details.cached_tokens : 0
+  const reasoningTokens = typeof outputDetails?.reasoning_tokens === 'number' ? outputDetails.reasoning_tokens : 0
+  return {
+    prompt_tokens: inputTokens,
+    completion_tokens: outputTokens,
+    total_tokens: typeof rawUsage.total_tokens === 'number' ? rawUsage.total_tokens : inputTokens + outputTokens,
+    ...(cachedTokens > 0 ? { prompt_tokens_details: { cached_tokens: cachedTokens } } : {}),
+    ...(reasoningTokens > 0 ? { completion_tokens_details: { reasoning_tokens: reasoningTokens } } : {}),
+  }
+}
+
+/**
+ * 把 Responses SSE **翻译**成 chat.completion.chunk 帧（语义守卫交给宿主）。
+ * 映射：reasoning_summary_text.delta→reasoning_content、output_text.delta→content、
+ * output_item.added(function_call)→tool_calls、function_call_arguments.delta→arguments、
+ * completed/incomplete→末帧(usage+finish_reason)+[DONE]、error→{error}。
+ */
+export function astudioResponsesToChatSse(response) {
+  if (!response || response.body === null || response.body === undefined) return response
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  const toolSlots = new Map()
+  const argsSent = new Map()
+  let toolCount = 0
+  let sawToolCall = false
+  let finished = false
+  let buffer = ''
+  let currentEvent = ''
+  const frame = (payload) => `data: ${JSON.stringify(payload)}\n\n`
+  const chunk = (delta, finishReason = null) => ({ object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finishReason }] })
+
+  const handleEvent = (event, data, controller) => {
+    if (finished || data.trim().length === 0) return
+    let parsed
+    try { parsed = JSON.parse(data) } catch { return }
+    if (parsed === null || typeof parsed !== 'object') return
+    const type = typeof parsed.type === 'string' ? parsed.type : event
+    if (type === 'error' || event === 'error' || type === 'response.failed') {
+      finished = true
+      const raw = (parsed.error !== null && typeof parsed.error === 'object' ? parsed.error
+        : (parsed.response !== null && typeof parsed.response === 'object' ? parsed.response.error : undefined)) ?? parsed
+      controller.enqueue(encoder.encode(frame({ error: raw })))
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+      return
+    }
+    if (type === 'response.reasoning_summary_text.delta') {
+      const delta = typeof parsed.delta === 'string' ? parsed.delta : ''
+      if (delta.length > 0) controller.enqueue(encoder.encode(frame(chunk({ reasoning_content: delta }))))
+      return
+    }
+    if (type === 'response.output_text.delta') {
+      const delta = typeof parsed.delta === 'string' ? parsed.delta : ''
+      if (delta.length > 0) controller.enqueue(encoder.encode(frame(chunk({ content: delta }))))
+      return
+    }
+    if (type === 'response.output_item.added') {
+      const item = parsed.item !== null && typeof parsed.item === 'object' ? parsed.item : undefined
+      if (item?.type === 'function_call') {
+        const outputIndex = typeof parsed.output_index === 'number' ? parsed.output_index : 0
+        const slot = toolCount++
+        toolSlots.set(outputIndex, slot)
+        argsSent.set(slot, 0)
+        sawToolCall = true
+        controller.enqueue(encoder.encode(frame(chunk({
+          tool_calls: [{
+            index: slot,
+            id: typeof item.call_id === 'string' && item.call_id.length > 0 ? item.call_id : (typeof item.id === 'string' ? item.id : ''),
+            type: 'function',
+            function: { name: typeof item.name === 'string' ? item.name : '', arguments: '' },
+          }],
+        }))))
+      }
+      return
+    }
+    if (type === 'response.function_call_arguments.delta') {
+      const outputIndex = typeof parsed.output_index === 'number' ? parsed.output_index : 0
+      const slot = toolSlots.get(outputIndex) ?? 0
+      const delta = typeof parsed.delta === 'string' ? parsed.delta : ''
+      if (delta.length === 0) return
+      argsSent.set(slot, (argsSent.get(slot) ?? 0) + delta.length)
+      controller.enqueue(encoder.encode(frame(chunk({ tool_calls: [{ index: slot, function: { arguments: delta } }] }))))
+      return
+    }
+    if (type === 'response.function_call_arguments.done') {
+      const outputIndex = typeof parsed.output_index === 'number' ? parsed.output_index : 0
+      const slot = toolSlots.get(outputIndex) ?? 0
+      const full = typeof parsed.arguments === 'string' ? parsed.arguments : ''
+      const sent = argsSent.get(slot) ?? 0
+      if (full.length > sent) {
+        argsSent.set(slot, full.length)
+        controller.enqueue(encoder.encode(frame(chunk({ tool_calls: [{ index: slot, function: { arguments: full.slice(sent) } }] }))))
+      }
+      return
+    }
+    if (type === 'response.completed' || type === 'response.incomplete') {
+      finished = true
+      const payload = parsed.response !== null && typeof parsed.response === 'object' ? parsed.response : {}
+      const usage = responsesUsageToOpenAi(payload.usage)
+      const status = typeof payload.status === 'string' ? payload.status : ''
+      const finishReason = sawToolCall ? 'tool_calls' : (type === 'response.incomplete' || status === 'incomplete' ? 'length' : 'stop')
+      const last = chunk({}, finishReason)
+      if (usage !== undefined) last.usage = usage
+      controller.enqueue(encoder.encode(frame(last)))
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+    }
+  }
+
+  const transform = new TransformStream({
+    transform(bytes, controller) {
+      buffer += decoder.decode(bytes, { stream: true })
+      let newline = buffer.indexOf('\n')
+      while (newline >= 0) {
+        const line = buffer.slice(0, newline).replace(/\r$/, '')
+        buffer = buffer.slice(newline + 1)
+        newline = buffer.indexOf('\n')
+        if (line.length === 0) { currentEvent = ''; continue }
+        if (line.startsWith('event:')) { currentEvent = line.slice('event:'.length).trim(); continue }
+        if (line.startsWith('data:')) handleEvent(currentEvent, line.slice('data:'.length).trim(), controller)
+      }
+    },
+    flush(controller) {
+      const rest = buffer.replace(/\r$/, '').trim()
+      if (rest.startsWith('data:')) handleEvent(currentEvent, rest.slice('data:'.length).trim(), controller)
+      if (!finished) {
+        controller.enqueue(encoder.encode(frame(chunk({}, sawToolCall ? 'tool_calls' : 'stop'))))
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+        finished = true
+      }
+    },
+  })
+
+  const headers = new Headers(response.headers)
+  if (!headers.has('content-type')) headers.set('Content-Type', 'text/event-stream')
+  return new Response(response.body.pipeThrough(transform), { status: response.status, statusText: response.statusText, headers })
+}
+
+/** 非流式 Responses JSON → OpenAI `chat.completion`（推理非流式的兜底转换）。 */
+export function astudioResponsesJsonToChat(payload) {
+  const output = Array.isArray(payload?.output) ? payload.output : []
+  let content = ''
+  const toolCalls = []
+  for (const item of output) {
+    if (item?.type === 'message' && Array.isArray(item.content)) {
+      for (const part of item.content) {
+        if (part?.type === 'output_text' && typeof part.text === 'string') content += part.text
+      }
+    } else if (item?.type === 'function_call') {
+      toolCalls.push({ id: typeof item.call_id === 'string' ? item.call_id : '', type: 'function', function: { name: typeof item.name === 'string' ? item.name : '', arguments: typeof item.arguments === 'string' ? item.arguments : '' } })
+    }
+  }
+  const finishReason = toolCalls.length > 0 ? 'tool_calls' : (payload?.status === 'incomplete' ? 'length' : 'stop')
+  return {
+    object: 'chat.completion',
+    choices: [{ index: 0, message: { role: 'assistant', content, ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}) }, finish_reason: finishReason }],
+    usage: responsesUsageToOpenAi(payload?.usage),
+  }
 }
 
 export const astudioChannel = {
@@ -865,6 +1186,36 @@ export const astudioChannel = {
       const rows = Array.isArray(cred?.endpoints) ? cred.endpoints : []
       const hit = rows.find((r) => r.model === model)
         ?? rows.find((r) => r.model !== '' && r.baseUrl !== '' && r.apiKey !== '')
+
+      // ① 推理模型 → Responses 协议（{base}/responses，会话 JWT）。上游同一基址下
+      //    /chat/completions 恒 404，只有 /responses 通（8d955cc3a3 / 2026-11-16 实测）。
+      if (isAstudioReasoningModel(model)) {
+        const requestBody = buildAstudioResponsesRequest({
+          model,
+          messages: Array.isArray(body?.messages) ? body.messages : [],
+          ...(Array.isArray(body?.tools) && body.tools.length > 0 ? { tools: flattenAstudioToolsForResponses(body.tools) } : {}),
+          ...(typeof body?.temperature === 'number' ? { temperature: body.temperature } : {}),
+          ...(typeof body?.max_tokens === 'number' ? { maxTokens: body.max_tokens } : {}),
+          ...(Array.isArray(body?.stop) ? { stop: body.stop } : {}),
+          ...(typeof body?.reasoning_effort === 'string' ? { reasoningEffort: body.reasoning_effort } : {}),
+          stream: body?.stream === true,
+        })
+        const token = typeof cred?.accessToken === 'string' && cred.accessToken !== '' ? cred.accessToken : (hit?.apiKey ?? '')
+        return fetch(`${MAAS_BASE}${RESPONSES_PATH}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+          body: JSON.stringify(requestBody),
+          signal,
+        }).then(async (res) => {
+          if (body?.stream === true) return astudioResponsesToChatSse(res)
+          // 非流式：把 Responses JSON 换成 chat.completion（宿主只认后者）。
+          const payload = await res.json().catch(() => undefined)
+          if (!res.ok || payload === undefined) return res
+          return Response.json(astudioResponsesJsonToChat(payload), { status: res.status })
+        })
+      }
+
+      // ② 非推理模型 → 既有 Chat Completions 路径（configs 行内 base_url + api_key）。
       const url = hit !== undefined ? `${hit.baseUrl}/chat/completions` : `${MAAS_BASE}${CHAT_PATH}`
       const key = hit !== undefined ? hit.apiKey : cred.accessToken
       return fetch(url, {
@@ -940,7 +1291,7 @@ export const astudioChannel = {
       Accept: 'application/json',
       Cookie: cookie,
       clientType: '21',
-      studioVersion: '3.5.2',
+      studioVersion: '3.7.1',
     }
     const CLAIMABLE = ['DAILY_REWARD_DIALOG', 'NEW_USER_DIALOG']
     const popupTypeOf = (record) => String(record.componentType ?? record.type ?? '')

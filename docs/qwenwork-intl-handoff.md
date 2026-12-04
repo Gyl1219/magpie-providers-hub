@@ -1,5 +1,11 @@
 # QwenWork 国际版（qwenwork.ai）接入交接
 
+> ⚠️ **本文件描述的是 2026-11 的初版设计（Ory 粘贴式回调 + `openapi.qoder.sh`），已被现行实现取代。**
+> 现行实现是**包装器设备流 + `gateway.qwenwork.ai` 的 COSY 接口**，见
+> `src/qwenwork-intl.mjs` 文件头与 `src/qwenwork-intl-cosy.mjs`；
+> 本文的端点表（`openapi.qoder.sh`、`/oauth2/*` 粘贴流程）与「国际版不能用设备流」的结论
+> 只对初版成立，别照抄。保留它是因为里面的实测证据（redirect_uri 穷举、app.asar 常量）仍然有用。
+
 > 来自 `qwenwork-intl` 群的成果，供 `magpie-providers-hub` 使用。
 > 全部结论都是实测（HTTP 实打 + 解包国际版桌面端 app.asar），不是推测。
 
