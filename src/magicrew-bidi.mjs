@@ -30,9 +30,10 @@
 //   → 判定「登录完成」→ 关窗 → 拿到的是旧账号。
 
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, mkdirSync, rmSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { killTree, waitExit } from './proc-cleanup.mjs'
 
 /** 一次性 profile 的落点（与 CDP 通路同一个父目录，便于统一 sweep）。 */
 const BASE = () => join(tmpdir(), 'magpie-providers-hub-login')
@@ -119,6 +120,17 @@ export async function launchFirefoxBrowser(url, exePath) {
   sweepProfiles()
   const dir = newProfileDir()
 
+  // ⚠ 禁用无障碍（a11y）层：豆包 / TextInputHost 这类 a11y 客户端会挂到默认开启
+  //    a11y 的窗口上，登录窗出现/消失时在非主线程释放 XPCOM 引用 → Firefox 断言崩溃
+  //    （2026-12-04 真机：用户的 FF 在登录窗开着期间崩了 6 个 content 进程，
+  //      .extra 里记着 AccessibilityClient=Doubao.exe/TextInputHost.exe）。
+  //    登录窗只需要人点鼠标，不需要 a11y。
+  try {
+    writeFileSync(join(dir, 'user.js'),
+      'user_pref("accessibility.force_disabled", 1);\n' +
+      'user_pref("browser.tabs.warnOnClose", false);\n', 'utf8')
+  } catch { /* ignore */ }
+
   let child
   try {
     child = spawn(
@@ -190,13 +202,30 @@ export async function launchFirefoxBrowser(url, exePath) {
     if (msg.type === 'error' || msg.error) p.reject(new Error(msg.message || JSON.stringify(msg.error ?? msg)))
     else p.resolve(msg.result)
   })
-  const send = (method, params = {}) => {
+  // ⚠ ws 一关，所有在途请求必须立刻 reject —— 否则 `browser.close` 之后
+  //    紧跟的 `session.end` 会永远等不到响应，closeSession 直接挂死
+  //    （2026-12-04 真机验证时踩到：脚本跑了 240s 超时被杀）。
+  const failPending = (why) => {
+    for (const [, p] of pending) { try { p.reject(new Error(why)) } catch { /* ignore */ } }
+    pending.clear()
+  }
+  ws.addEventListener('close', () => failPending('连接已关闭'))
+  ws.addEventListener('error', () => failPending('连接错误'))
+  const send = (method, params = {}, timeoutMs = 10_000) => {
     const id = nextId++
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject })
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        reject(new Error(`BiDi 命令超时：${method}`))
+      }, timeoutMs)
+      pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v) },
+        reject: (e) => { clearTimeout(timer); reject(e) },
+      })
       try {
         ws.send(JSON.stringify({ id, method, params }))
       } catch (e) {
+        clearTimeout(timer)
         pending.delete(id)
         reject(e)
       }
@@ -208,6 +237,7 @@ export async function launchFirefoxBrowser(url, exePath) {
     await send('session.new', { capabilities: { alwaysMatch: {} } })
   } catch (e) {
     try { ws.close() } catch { /* ignore */ }
+    failPending('会话建立失败')
     await killTree(child.pid, dir)
     rmSync(dir, { recursive: true, force: true })
     throw new Error(`BiDi 会话建立失败：${e?.message ?? e}`)
@@ -304,51 +334,40 @@ export async function waitForCreds(session, hostFragment, { timeout = 300_000, i
  *    且孤儿进程一直跑着（实测残留 4 个 firefox.exe 活了十几分钟）。
  *    ⇒ 兜底：**按 profile 路径**把该实例的所有进程找出来再杀
  *      （命令行里带 `--profile=<dir>` 的就是它，包括它的 contentproc）。
+ *
+ * ⚠⚠️ **绝不能只凭 pid 就 taskkill**（2026-12-04 真机事故：用户的 Firefox 崩了）：
+ *    launcher 可能早已退出，Windows 会**复用 pid**；此时 `taskkill /PID <复用后的pid> /T /F`
+ *    会把无辜进程（可能正是用户日常的 Firefox）整棵树强杀。
+ *    ⇒ 杀之前必须**校验该 pid 的命令行仍带本实例的 profile 路径**；
+ *      校验不通过（或查询失败）就**不按 pid 杀**，只走 killByProfile 的路径匹配。
+ *
+ * （实现在 proc-cleanup.mjs —— 三条通路 CDP / Firefox BiDi / Chrome-bidi 共用一份，
+ *   避免三处各写一遍又漂移。）
  */
-async function killTree(pid, profileDir) {
-  if (pid) {
-    try {
-      if (process.platform === 'win32') {
-        await new Promise((resolve) => {
-          const k = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-          k.on('exit', resolve); k.on('error', resolve); setTimeout(resolve, 5000)
-        })
-      } else {
-        try { process.kill(pid, 'SIGKILL') } catch { /* ignore */ }
-      }
-    } catch { /* ignore */ }
-  }
-  if (profileDir) await killByProfile(profileDir)
-}
 
 /**
- * 按 profile 路径找并杀掉该 Firefox 实例的全部进程（含脱树的 contentproc）。
- * Windows 上用 wmic/CIM 太慢且会弹黑窗 —— 这里走 tasklist 的等价物不可靠，
- * 改用 PowerShell 的 CIM 查询（只在 Windows 上、只在 closeSession 收尾时调一次）。
+ * 关 Firefox：**优雅优先**，绝不先强杀。
+ *
+ * ⚠️ 2026-12-04 真机事故的修法：上一版直接 `session.end` + taskkill /T /F。
+ *    Firefox 的登录窗和用户日常窗共享 Windows 的 a11y（无障碍）层
+ *    （豆包 / TextInputHost 这类客户端），强杀会在非主线程释放 XPCOM 引用，
+ *    触发 `MOZ_RELEASE_ASSERT(NS_IsMainThread())` —— 用户看到的「火狐崩了」。
+ *    现在：① `browser.close`（BiDi 标准关窗命令，实测 1.25s 自退）
+ *         ② 等进程**自己退出**（最多 8s）
+ *         ③ 只有赖着不走才落到校验过的强杀。
  */
-async function killByProfile(profileDir) {
-  if (process.platform !== 'win32') return
-  const ps = `$d='${String(profileDir).replace(/'/g, "''")}';` +
-    `Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'firefox.exe' -and $_.CommandLine -like ('*' + $d + '*') } |` +
-    ` ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
-  try {
-    await new Promise((resolve) => {
-      const k = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps],
-        { stdio: 'ignore', windowsHide: true })
-      k.on('exit', resolve); k.on('error', resolve); setTimeout(resolve, 8000)
-    })
-  } catch { /* ignore */ }
-}
-
-/** 关 Firefox（先 session.end，再 taskkill 整棵树兜底），然后删 profile。 */
 export async function closeSession(session) {
   if (!session) return
-  try { await session.send('session.end', {}) } catch { /* ignore */ }
+  // 只发 browser.close（BiDi 标准关窗；实测 1.25s 自退）。
+  // ⚠ 不要紧跟 session.end：浏览器一开始退，ws 就断，session.end 的响应永远等不到
+  //   ——上一版就挂死在这（2026-12-04 验证脚本 240s 超时）。
+  try { await session.send('browser.close', {}, 5000) } catch { /* ignore */ }
   try { session.ws?.close() } catch { /* ignore */ }
+  await waitExit(session.child?.pid, 8000)
   await killTree(session.child?.pid, session.dir)
   // ⚠ 等进程真正退出再删：Firefox 的子进程被杀后，profile 里的文件锁要过一会儿才松，
   //    立刻 rm 会 EBUSY/EPERM 失败 → 留下垃圾目录（实测踩到：一次残留）。
-  await waitExit(session.child?.pid, 5000)
+  await waitExit(session.child?.pid, 3000)
   const dir = session.dir
   if (!dir) return
   // ⚠ rmSync 的 maxRetries/retryDelay 才是对付 Windows 文件锁的正确参数（手写 sleep 重试不覆盖 EPERM）
@@ -357,21 +376,5 @@ export async function closeSession(session) {
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
       return
     } catch { await new Promise((r) => setTimeout(r, 500)) }
-  }
-}
-
-/** 等进程退出（最多 timeoutMs）。 */
-async function waitExit(pid, timeoutMs = 5000) {
-  if (!pid) return
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    let alive = true
-    try {
-      process.kill(pid, 0) // 0 号信号只探活，不真杀
-    } catch {
-      alive = false
-    }
-    if (!alive) return
-    await new Promise((r) => setTimeout(r, 200))
   }
 }

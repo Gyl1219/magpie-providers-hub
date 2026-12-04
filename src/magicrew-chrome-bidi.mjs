@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, rmSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { killTree, waitExit } from './proc-cleanup.mjs'
 
 const BASE = () => join(tmpdir(), 'magpie-providers-hub-login')
 
@@ -162,44 +163,24 @@ export async function launchChromeBidi(url, exePath) {
     throw new Error(`Chrome-bidi 不支持的命令：${method}`)
   }
 
-  return { kind: 'bidi', adapter: 'cdp-bidi', dir, child, ws: root, send, port }
+  // sendRaw 暴露给收尾用（优雅 Browser.close 走 CDP 根连接）
+  return {
+    kind: 'bidi', adapter: 'cdp-bidi', dir, child, ws: root, send, port,
+    sendRaw: (method, params = {}, sessionId) => sendRaw(root, method, params, sessionId),
+  }
 }
 
-/** Chrome-bidi 的收尾（CLOSE root WS + 按 profile 路径杀进程 + 删目录）。 */
+/** Chrome-bidi 的收尾：先 CDP Browser.close 优雅关，等退出，再校验过的强杀兜底，最后删目录。 */
 export async function closeChromeBidi(session) {
   if (!session) return
+  // 优雅关闭（CDP 标准命令）；发完等浏览器自己退
+  try { await session.sendRaw?.('Browser.close', {}) } catch { /* ignore */ }
   try { session.ws?.close() } catch { /* ignore */ }
-  await killTree(session.child?.pid, session.dir)
+  await waitExit(session.child?.pid, 6000)
+  await killTree(session.child?.pid, session.dir, 'chrome.exe')
   const dir = session.dir
   if (!dir) return
   for (let i = 0; i < 3; i++) {
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); return } catch { await new Promise((r) => setTimeout(r, 500)) }
-  }
-}
-
-/** 杀整棵树 + 按 profile 路径兜底（FF 的孤儿教训同样适用于 Chrome）。 */
-async function killTree(pid, profileDir) {
-  if (pid) {
-    try {
-      if (process.platform === 'win32') {
-        await new Promise((resolve) => {
-          const k = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-          k.on('exit', resolve); k.on('error', resolve); setTimeout(resolve, 5000)
-        })
-      } else {
-        try { process.kill(pid, 'SIGKILL') } catch { /* ignore */ }
-      }
-    } catch { /* ignore */ }
-  }
-  if (profileDir && process.platform === 'win32') {
-    const ps = `$d='${String(profileDir).replace(/'/g, "''")}';` +
-      `Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'chrome.exe' -and $_.CommandLine -like ('*' + $d + '*') } |` +
-      ` ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
-    try {
-      await new Promise((resolve) => {
-        const k = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { stdio: 'ignore', windowsHide: true })
-        k.on('exit', resolve); k.on('error', resolve); setTimeout(resolve, 8000)
-      })
-    } catch { /* ignore */ }
   }
 }

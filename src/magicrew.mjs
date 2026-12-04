@@ -534,8 +534,8 @@ function renderLoginPage() {
 </div>
 ${customCard}
 <div class="hint">选一个浏览器 → 弹出窗口 → 在里面用微信 / 手机号 / 邮箱 / 飞书登录 → 自动接上，无需回来点任何按钮。Firefox 走 WebDriver BiDi 通路，Chrome / Edge / Brave 走 CDP。<br>选 <b>Google</b> 登录时：请点下面第二个按钮，而不是在弹出的窗口里点你的 Google 账号 —— 插件自己那个窗口里的 Google 会被 Google 拒（「此浏览器或应用可能不安全」）。</div>
-<button id="google-handoff">①′ 用我日常的浏览器走 Google 登录</button>
-<div class="hint">用你正在用的浏览器完成 Google 登录 → 登录完成回到这个页面的浏览器会自动接上。两只窗口就是同一张登录页，不要关第二个窗口。</div>
+<button id="google-handoff">①′ 用上面选定的浏览器走 Google 登录</button>
+<div class="hint">会把你上面选定的那个浏览器（你自己的日常实例，不是插件这个窗口）打开到同一张登录页完成 Google 登录 → 完成后插件窗口自动接上。两只窗口就是同一张登录页，不要关第二个窗口。</div>
 <div class="err" id="err"></div>
 
 <div class="sep">或</div>
@@ -757,17 +757,18 @@ $('go-jwt').addEventListener('click', async () => {
           return
         }
         if (pathname === '/api/google-handoff') {
-          // ②：用户日常浏览器跳 Google 那一跳（见 magicrew-browser 文件头）。
-          // 只能在 ① 已经开窗时触发：同一张登录页 URL，用日常浏览器完成
-          // Google —— 完成后 302 回站点，CDP 读 ① 的 profile 就够。
+          // ②：用**上面选定的**那个浏览器（用户 12-04 要求，不再走系统默认顺序）
+          // 跳 Google 那一跳（见 magicrew-browser 文件头）。只能在 ① 已经开窗时触发：
+          // 同一张登录页 URL，用选定的浏览器完成 Google —— 完成后 302 回站点，
+          // CDP/BiDi 读 ① 的 profile 就够。
           if (!activeBrowserSession) {
-            return sendJson(res, 200, { ok: false, message: '请先点「① 一键浏览器登录」把登录窗口拉起，再点这个按钮' })
+            return sendJson(res, 200, { ok: false, message: '请先点上面任一浏览器按钮把登录窗口拉起，再点这个按钮' })
           }
           const { openInDefaultBrowser } = await import('./magicrew-browser.mjs')
-          const target = openInDefaultBrowser(`${site.web}/login`, activeBrowserSession)
-          if (!target) return sendJson(res, 200, { ok: false, message: '本机没找到你的日常浏览器，没法走 Google 交接 —— 换其它登录方式' })
+          const target = openInDefaultBrowser(`${site.web}/login`, activeBrowserSession, activeBrowserSession.browserPath)
+          if (!target) return sendJson(res, 200, { ok: false, message: '选定的浏览器不可用，没法走 Google 交接 —— 换其它登录方式' })
           markDefaultBound()
-          return sendJson(res, 200, { ok: true })
+          return sendJson(res, 200, { ok: true, exe: target.exe })
         }
         sendJson(res, 404, { ok: false, message: 'not found' })
       } catch (error) {

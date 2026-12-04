@@ -49,6 +49,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { listBrowserOptions, resolveBrowser } from './browser-registry.mjs'
+import { killTree, waitExit } from './proc-cleanup.mjs'
 
 /**
  * 一次性 Chromium profile 的落点。
@@ -99,17 +100,20 @@ export function findDefaultBrowser() {
 export const GOOGLE_HANDOFF_KEY = 'google-handoff'
 
 /**
- * 用**用户日常浏览器**开 URL —— 没有 --user-data-dir，没有 --remote-debugging-port，
- * 纯按 URL 把它交给系统默认处理。给 ② 的 Google 登录跳用：
- * 跳过去的正是用户自己的已登录窗口。
+ * 用**上面选定的**浏览器（用户 12-04 要求）或用户日常浏览器开 URL ——
+ * 没有 --user-data-dir，没有 --remote-debugging-port，纯按 URL 交给系统默认处理：
+ * 跳过去的正是该浏览器**用户自己的已登录实例**（有 Google 会话的那个）。
  *
- * 开成功后在 `session` 上落 `defaultProfileBound = true`（见文件头），
- * `closeSession` 据此跳过 profile 删除；`session` 不存在时静默不开。
- *
- * 返回 `{ exe }`（开成功了用的是哪一款）或 null（找不到浏览器）。
+ * @param {string} url
+ * @param {object} session      ① 的会话（用来记 defaultProfileBound）
+ * @param {string} [preferExe]  用户在上面选定的浏览器路径；给了就优先用它
+ * @returns {{exe:string}|null}
  */
-export function openInDefaultBrowser(url, session) {
-  const target = findDefaultBrowser()
+export function openInDefaultBrowser(url, session, preferExe) {
+  const preferred = typeof preferExe === 'string' && preferExe.trim() && existsSync(preferExe.trim())
+    ? { exe: preferExe.trim() }
+    : null
+  const target = preferred || findDefaultBrowser()
   if (!target) return null
   try { spawn(target.exe, [url], { stdio: 'ignore', detached: true, windowsHide: false }).unref?.() } catch { return null }
   if (session) session.defaultProfileBound = true
@@ -147,17 +151,23 @@ export async function launchBrowser(exePath, url) {
         : '本机没找到浏览器（需要 Chrome / Edge / Brave / Chromium / Firefox 之一）',
     )
   }
-  // Chrome-bidi：CDP→BiDi 适配层（用户 12-04 指定的 BiDi 栏第二项）
+  let session
   if (browser.adapter === 'cdp-bidi') {
+    // Chrome-bidi：CDP→BiDi 适配层（用户 12-04 指定的 BiDi 栏第二项）
     const { launchChromeBidi } = await import('./magicrew-chrome-bidi.mjs')
-    return launchChromeBidi(url, browser.path)
-  }
-  // Firefox 走 BiDi 通路（FF 161 起 CDP 已删除）
-  if (browser.kind === 'bidi') {
+    session = await launchChromeBidi(url, browser.path)
+  } else if (browser.kind === 'bidi') {
+    // Firefox 走 BiDi 通路（FF 161 起 CDP 已删除）
     const { launchFirefoxBrowser } = await import('./magicrew-bidi.mjs')
-    return launchFirefoxBrowser(url, browser.path)
+    session = await launchFirefoxBrowser(url, browser.path)
+  } else {
+    session = await launchLoginBrowser(url, browser.path)
   }
-  return launchLoginBrowser(url, browser.path)
+  // ⚠ session 记住选定的浏览器路径：①′「用我日常的浏览器走 Google 登录」
+  //   要用**上面选定的**那个浏览器，而不是系统默认顺序（用户 12-04 指明）。
+  session.browserPath = browser.path
+  session.browserLabel = browser.label
+  return session
 }
 
 /** 一次性 profile 目录（插件自己的名字，便于 sweep 识别）。 */
@@ -323,7 +333,7 @@ export async function launchLoginBrowser(url, exePath) {
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 150 }) } catch { /* ignore */ }
     throw new Error('浏览器起来了但 8 秒内没写出调试端口（可能被安全软件拦了远程调试）')
   }
-  return { kind: 'cdp', port, dir, child }
+  return { kind: 'cdp', port, dir, child, exe }
 }
 
 /**
@@ -385,22 +395,17 @@ export async function closeSession(session) {
       })
     }
   } catch { /* ignore */ }
+  // ⚠ 先等浏览器自己退（Browser.close 已发）；只有赖着不走才强杀。
+  //   强杀前由 proc-cleanup 校验 pid 归属（防 pid 复用误杀）。
   const pid = session.child?.pid
-  if (pid) {
-    try {
-      if (process.platform === 'win32') {
-        await new Promise((resolve) => {
-          const k = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-          k.on('exit', resolve); k.on('error', resolve); setTimeout(resolve, 3000)
-        })
-      } else {
-        try { session.child.kill('SIGKILL') } catch { /* ignore */ }
-      }
-    } catch { /* ignore */ }
+  await waitExit(pid, 5000)
+  if (pid || session.dir) {
+    const imageName = String(session.exe || session.browserPath || '').split(/[\\/]/).pop() || 'chrome.exe'
+    await killTree(pid, session.dir, imageName)
   }
   const dir = session.dir
   if (!dir) return
   for (let i = 0; i < 5; i++) {
-    try { rmSync(dir, { recursive: true, force: true }); return } catch { await new Promise((r) => setTimeout(r, 300)) }
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); return } catch { await new Promise((r) => setTimeout(r, 300)) }
   }
 }
