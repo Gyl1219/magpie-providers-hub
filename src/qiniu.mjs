@@ -1,4 +1,4 @@
-﻿// 七牛云 MaaS（Modelink）渠道 —— 供应商 id `hub-qiniu`，显示名「七牛云」。
+// 七牛云 MaaS（Modelink）渠道 —— 供应商 id `hub-qiniu`，显示名「七牛云」。
 //
 // ⚠️ 归属：本文件是 **移植**，不是原创。
 //   上游实现：lakegan/opencode-qiniu-auth（MIT），即 magpie-community/plugins 的 PR #374
@@ -918,15 +918,22 @@ function shanghaiMonthStart(now = Date.now(), plusMonths = 0) {
 }
 
 /**
- * 积分窗口（企业订阅）。返回 null 表示「没声明订阅额度」→ 交给旧的 token 档位逻辑。
+ * 积分窗口（企业订阅）。返回 null 表示「这次算不出可信积分」→ 交给 token 口径。
  *
- * 窗口：今日已用（积分 + token）、本月已用；订阅 key 额外给「月度总量 - 已用」百分比。
- * 月度总量来自 `qiniuPlanPoints`（接口没有订阅余额端点），订阅 key 名来自 `qiniuPlanKey`。
+ * 三条不出假数字的规矩（与本文件其余部分一致）：
+ *   · 月度总额没声明（`qiniuPlanPoints` 默认 0）→ 只报已用，**不编分母、不画百分比**。
+ *     编一个别人套餐的总额（比如一律 2000 万），卡片上的百分比与「剩余」全是错的。
+ *   · cost 接口失败 → 返回 null，退回 token 口径：一次接口失败不该把本来能读到的用量抹掉。
+ *   · 没有一把 key 对上，或 token 有数但价目表查不到计费项 → 那个 0 不是「没用」，是「不知道」，
+ *     同样返回 null。
+ *
+ * 月度总量来自 `qiniuPlanPoints`（七牛没有订阅余额端点，只能手填），
+ * 订阅 key 名来自 `qiniuPlanKey`（两者都填了才认「订阅 key」，才出百分比）。
  */
 async function pointsUsage(keys, options, now, credential) {
-  const monthlyTotal = Number(options?.qiniuPlanPoints ?? 20000000)
-  if (!Number.isFinite(monthlyTotal) || monthlyTotal <= 0) return null
-  const planKeyName = String(options?.qiniuPlanKey ?? 'default-plan').trim()
+  const declaredTotal = Number(options?.qiniuPlanPoints ?? 0)
+  const monthlyTotal = Number.isFinite(declaredTotal) && declaredTotal > 0 ? declaredTotal : 0
+  const planKeyName = String(options?.qiniuPlanKey ?? '').trim()
   let prices, dayCost, monthCost
   try {
     ;[prices, dayCost, monthCost] = await Promise.all([
@@ -934,14 +941,19 @@ async function pointsUsage(keys, options, now, credential) {
       getCostJson('/v3/stat/usage/apikey/cost?type=day', keys),
       getCostJson('/v3/stat/usage/apikey/cost?type=month', keys),
     ])
-  } catch (error) {
-    return [{ name: '积分', display: `读不到积分用量：${error?.message ?? error}` }]
+  } catch {
+    return null
   }
 
   const apiKey = String(credential?.key ?? '')
   const today = sumPoints(dayCost, prices, apiKey)
   const month = sumPoints(monthCost, prices, apiKey)
-  const isPlan = planKeyName !== '' && (month.group?.name ?? today.group?.name ?? '') === planKeyName
+  if (today.group === null && month.group === null) return null
+  const unpriced = (w) => w.tokens > 0 && w.points === 0
+  if (unpriced(today) || unpriced(month)) return null
+
+  const isPlan = monthlyTotal > 0 && planKeyName !== ''
+    && (month.group?.name ?? today.group?.name ?? '') === planKeyName
   const fmtPts = (n) => `${formatTokens(Math.round(n * 10) / 10)}`
   const windows = [{
     name: '今日已用',
@@ -998,8 +1010,9 @@ async function usage(credential, extras = {}) {
     }]
   }
 
-  // 订阅积分口径优先：`qiniuPlanPoints` > 0（默认 2000 万）就走积分窗口，
-  // 只有把它显式设成 0 才退回下面的 token 档位逻辑。
+  // 积分口径优先（控制台的「积分」才是用户能对账的数）：算得出可信积分就出积分窗口，
+  // 算不出（cost 接口失败 / key 对不上 / 价目表缺项）就退回下面的 token 档位逻辑，
+  // 绝不拿一个来路不明的 0 或假分母顶上去。
   const points = await pointsUsage(keys, options, now, credential)
   if (points) return points
 

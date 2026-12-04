@@ -280,17 +280,22 @@ Google 对这个自动化标记直接拒掉（`--disable-blink-features=Automati
 - **用量端点已换代**：`api.qiniu.com/ai/inapi/v3/stat/new` 已下线（HTTP 404），现役是
   `api.qnaigc.com/v3/stat/usage?granularity=day&start=…&end=…`（RFC3339，AK/SK 签名，响应把模型
   包在 `data[].models[]`、单位 `unit:"kToken"`）。
-- **默认按订阅积分显示**（企业订阅：积分 = 实际用量 × 价格系数，系数 = 刊例价 / ¥0.004 每千 token
-  ⇒ `积分 = tokens × 单价(¥/token) / ¥0.000004`）：
+- **卡片按积分显示**（企业订阅：积分 = 实际用量 × 价格系数，系数 = 刊例价 / ¥0.004 每千 token
+  ⇒ `积分 = tokens × 单价(¥/token) / ¥0.000004`）。填了 AK/SK 就直接出
+  「今日 N 积分（M token）」+「本月 N 积分（M token）」。
+- **要出百分比必须自己声明月度总额**（七牛**没有**订阅余额接口，总额只能手填）：
   ```bash
   magpie plugin options magpie-providers-hub '{"qiniuAccessKey":"…","qiniuSecretKey":"…","qiniuPlanPoints":20000000,"qiniuPlanKey":"default-plan"}'
   ```
-  卡片出「今日 N 积分（M token）」+「本月已用 X / 共 2000 万 积分（p%），剩余 Y」。
-  `qiniuPlanPoints` = 月度总额（订阅余额**没有**接口，只能手填，默认 2000 万）；
-  `qiniuPlanKey` = 订阅专用 key 的名字（cost 接口按 `data[].api_keys[].name` 给），
-  不对上的 key 只报「本月已用」、不套额度；把 `qiniuPlanPoints` 设成 `0` 则退回旧的 token 档位口径。
+  两个都填了才认「订阅 key」，卡片出「本月已用 X / 共 2000 万 积分（p%），剩余 Y」。
+  - `qiniuPlanPoints` = 月度总额，**默认 0 = 不声明**。不填就只报已用，不编分母、不画百分比
+    —— 按别人的套餐编一个总额，百分比和「剩余」会全是错的。
+  - `qiniuPlanKey` = 订阅专用 key 的名字（cost 接口按 `data[].api_keys[].name` 给），
+    对不上的 key 只报「本月已用」，不套额度。
   积分数据来自 `/v3/stat/usage/apikey/cost?type=day|month` 与 `/v1/market/models` 的
-  `pricing_rules_v2`（价目表缓存 6 小时）。
+  `pricing_rules_v2`（价目表缓存 6 小时）。cost 接口失败、key 没对上、或价目表查不到计费项时，
+  卡片退回 token 口径（`今日已用 N token`），并可按 `qiniuDailyQuota` / `qiniuActivityTier` 算剩余；
+  `qiniuPlanPoints: 0` 时也是这条口径。
 - 协议是 OpenAI 兼容的 `{base}/chat/completions`，默认接入点 `https://api.qnaigc.com/v1`；
   目录是 `{base}/models`（可匿名读）。
 - ⚠️ **模型 id 带斜杠**（`deepseek/deepseek-v4-pro`），而聚合层的 `resolve()` 只取最后一段

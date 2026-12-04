@@ -380,7 +380,7 @@ test('用量：AK/SK 被填成 API Key（真机槽里三个字段同一串）→
   assert.equal(rows[0].used, undefined, '不能出假百分比')
 })
 
-test('用量：填了 AK/SK → 只报已用量，不编百分比（没声明档位）', async () => {
+test('用量：算不出积分（cost 不可用）→ 退回 token 口径，不编百分比', async () => {
   const stub = stubFetch([{
     match: '/v3/stat/usage',
     respond: () => json({
@@ -399,9 +399,10 @@ test('用量：填了 AK/SK → 只报已用量，不编百分比（没声明档
     assert.match(w.display, /qiniuDailyQuota/, '要说清怎么才能看到剩余')
     assert.equal(typeof w.resetsAt, 'string', 'reset 语义要靠 resetsAt 表达')
     assert.equal(w.resetsAt, new Date(qiniuShanghaiDay().end).toISOString())
-    // 签名头确实带上了，且路径含查询串
-    assert.match(stub.calls[0].headers.authorization, /^Qiniu AK:/)
-    assert.match(stub.calls[0].url, /\/v3\/stat\/usage\?/)
+    // 退回的是 token 端点，签名头确实带上，且路径含查询串
+    const usageCall = stub.calls.find((call) => /\/v3\/stat\/usage\?/.test(call.url))
+    assert.ok(usageCall, '退回 token 端点')
+    assert.match(usageCall.headers.authorization, /^Qiniu AK:/)
   } finally {
     stub.restore()
   }
@@ -524,7 +525,7 @@ test('积分：订阅 key 出「今日已用 + 月度已用/2000 万」，积分
     { match: 'cost?type=month', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 100, 0)) },
   ])
   try {
-    const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuPlanPoints: 20000000, qiniuPlanKey: 'default-plan' } })
     assert.equal(rows.length, 2)
     // 今日：20 token × ¥0.008/千 + 60 token × ¥0.002/千 → 40 + 30 = 70 积分，80 token
     assert.equal(rows[0].name, '今日已用')
@@ -542,7 +543,7 @@ test('积分：订阅 key 出「今日已用 + 月度已用/2000 万」，积分
   }
 })
 
-test('积分：非订阅 key 只报「本月已用」，不套 2000 万额度', async () => {
+test('积分：声明了总额但 key 名不对上 → 只报「本月已用」，不套额度', async () => {
   const key = 'sk-abcdefghij9999'
   const stub = stubFetch([
     { match: '/v1/market/models', respond: () => json(MARKET) },
@@ -550,10 +551,81 @@ test('积分：非订阅 key 只报「本月已用」，不套 2000 万额度', 
     { match: 'cost?type=month', respond: () => json(costPayload('sk-abcd*****9999', 'pay-as-you-go', 1, 0)) },
   ])
   try {
-    const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuPlanPoints: 20000000, qiniuPlanKey: 'default-plan' } })
     assert.equal(rows[1].name, '本月已用')
     assert.equal(rows[1].limit, undefined, '非订阅 key 不编额度')
     assert.match(rows[1].display, /^本月 2000 积分/)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('积分：没声明 qiniuPlanPoints → 出积分但不编分母、不画百分比', async () => {
+  // 默认 0 = 不声明总额。别人的套餐总额不能拿来当分母（#27 后续修正）。
+  const key = 'sk-ppqqzzww4r8t'
+  const stub = stubFetch([
+    { match: '/v1/market/models', respond: () => json(MARKET) },
+    { match: 'cost?type=day', respond: () => json(costPayload('sk-abcd*****4r8t', 'default-plan', 0.02, 0)) },
+    { match: 'cost?type=month', respond: () => json(costPayload('sk-abcd*****4r8t', 'default-plan', 100, 0)) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.equal(rows.length, 2)
+    assert.equal(rows[0].display, '今日 40 积分（20 token）')
+    assert.equal(rows[1].name, '本月已用')
+    assert.equal(rows[1].limit, undefined, '没声明总额就不出分母')
+    assert.equal(rows[1].used, undefined, '没分母就不画百分比')
+    assert.equal(rows[1].display, '本月 20 万 积分（10 万 token）')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('积分：key 一把都没对上 → 退回 token 口径，不报 0 积分', async () => {
+  // 「没对上」= 不知道，不是「没用」。0 积分是编出来的数字。
+  const stub = stubFetch([
+    { match: '/v1/market/models', respond: () => json(MARKET) },
+    { match: 'cost?type=day', respond: () => json(costPayload('sk-abcd*****0000', 'other', 1, 0)) },
+    { match: 'cost?type=month', respond: () => json(costPayload('sk-abcd*****0000', 'other', 1, 0)) },
+    { match: '/v3/stat/usage', respond: () => json({ status: true, data: [{ name: 'qiniu/conatus-free', items: [{ key: 'output', unit_name: 'token', unit_size_default: 1000, total: 2 }] }] }) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage({ key: 'sk-nomatch12345678' }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.equal(rows.length, 1)
+    assert.match(rows[0].display, /今日已用 2000/)
+    assert.equal(rows[0].used, undefined)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('积分：token 有数但价目表缺计费项 → 退回 token 口径，不报 0 积分', async () => {
+  const key = 'sk-pricegap3e5f6g'
+  // cost 里出现的计费项 key 在价目表里查不到（七牛随时可能新增计费项）
+  const unpricedCost = (k) => ({
+    status: true,
+    data: {
+      timezone: 'Asia/Shanghai',
+      api_keys: [{
+        api_key: 'sk-emne*****9j5h',
+        name: 'default-plan',
+        total_fee: 0,
+        models: [{
+          model_id: 'deepseek/deepseek-v4.1-flash',
+          items: [{ key: 'brand_new_item', usage: { count: k, unit: 'k/tokens' }, fee: 0 }],
+        }],
+      }],
+    },
+  })
+  const stub = stubFetch([
+    { match: 'cost?type=day', respond: () => json(unpricedCost(0.02)) },
+    { match: 'cost?type=month', respond: () => json(unpricedCost(0.02)) },
+    { match: '/v3/stat/usage', respond: () => json({ status: true, data: [{ name: 'qiniu/conatus-free', items: [{ key: 'output', unit_name: 'token', unit_size_default: 1000, total: 3 }] }] }) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.equal(rows.length, 1)
+    assert.match(rows[0].display, /今日已用 3000/)
   } finally {
     stub.restore()
   }
@@ -576,17 +648,19 @@ test('积分：qiniuPlanPoints 显式设 0 → 退回旧的 token 档位逻辑',
   }
 })
 
-test('积分：cost 接口挂了 → 说清原因，不抛、不出假百分比', async () => {
+test('积分：cost 接口挂了 → 退回 token 口径，不抛、不出假百分比', async () => {
   const stub = stubFetch([
     { match: '/v1/market/models', respond: () => json(MARKET) },
     { match: 'cost?type=day', respond: () => json({ status: false, error: 'boom' }) },
     { match: 'cost?type=month', respond: () => json({ status: false, error: 'boom' }) },
+    { match: '/v3/stat/usage', respond: () => json({ status: true, data: [{ name: 'qiniu/conatus-free', items: [{ key: 'output', unit_name: 'token', unit_size_default: 1000, total: 4 }] }] }) },
   ])
   try {
     const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
     assert.equal(rows.length, 1)
-    assert.match(rows[0].display, /读不到积分用量/)
-    assert.equal(rows[0].used, undefined)
+    assert.match(rows[0].display, /今日已用 4000/)
+    assert.equal(rows[0].used, undefined, '没有总额就不画百分比')
+    assert.ok(stub.calls.some((c) => c.url.includes('/v3/stat/usage')), '退回 token 端点')
   } finally {
     stub.restore()
   }
