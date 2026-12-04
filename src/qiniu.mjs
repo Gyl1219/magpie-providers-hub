@@ -540,8 +540,11 @@ const qiniuAuthorization = (accessKey, secretKey, method, path, host) =>
 //      total=537.1 其实是 537,100 token。漏乘就少算三个数量级，
 //      用量卡会永远停在「100% 剩余」（评审第 2 组的真机报告）。
 
-const HOST = 'api.qiniu.com'
-const STAT_PATH = '/ai/inapi/v3/stat/new'
+// ⚠️ 本地修补（2026-12-04）：七牛已下线 `api.qiniu.com/ai/inapi/v3/stat/new`
+// （该路径现在回 404 page not found），用量改到 `api.qnaigc.com/v3/stat/usage`，
+// 文档 developer.qiniu.com/aitokenapi/13382。`magpie plugin update` 会覆盖本文件。
+const HOST = 'api.qnaigc.com'
+const STAT_PATH = '/v3/stat/usage'
 const SHANGHAI_OFFSET = 8 * 60 * 60 * 1000
 
 const pad = (n) => String(n).padStart(2, '0')
@@ -607,8 +610,9 @@ function tokenFactor(item) {
   if (!source) return 0
   const size = Number(item?.unit_size_default ?? item?.unitSizeDefault)
   if (Number.isFinite(size) && size > 0) return size
-  if (/^k\//.test(source) || /千\s*token/.test(source)) return 1000
-  if (/百万|m\/token|m\s*token/.test(source)) return 1e6
+  // v3 的 `unit` 是 "kToken"（无 unit_size_default），v2 是 "k/token"；两种都要认。
+  if (/百万|mtoken|m\s*\/?\s*token/.test(source)) return 1e6
+  if (/^k\//.test(source) || /ktoken|k\s*\/?\s*token/.test(source) || /千\s*token/.test(source)) return 1000
   return 1
 }
 
@@ -619,17 +623,21 @@ function sumUsage(payload, { modelFilter } = {}) {
   let tokens = 0
   let requests = 0
   for (const group of groups) {
-    const model = field(group, 'name')
-    if (needle && !model.toLowerCase().includes(needle)) continue
-    for (const item of Array.isArray(group?.items) ? group.items : []) {
-      const total = Number(item?.total)
-      if (!Number.isFinite(total)) continue
-      const factor = tokenFactor(item)
-      if (factor) {
-        tokens += total * factor
-        continue
+    // v3（AK/SK + RFC3339）把模型包在 data[].models[] 里；v2 兼容格式是扁平的 data[]。
+    const models = Array.isArray(group?.models) ? group.models : [group]
+    for (const model of models) {
+      const id = field(model, 'id') || field(model, 'name')
+      if (needle && !id.toLowerCase().includes(needle)) continue
+      for (const item of Array.isArray(model?.items) ? model.items : []) {
+        const total = Number(item?.total)
+        if (!Number.isFinite(total)) continue
+        const factor = tokenFactor(item)
+        if (factor) {
+          tokens += total * factor
+          continue
+        }
+        if (/^(次|请求|requests?)$/i.test(field(item, 'unit_name', 'unit'))) requests += total
       }
-      if (/^(次|请求|requests?)$/i.test(field(item, 'unit_name', 'unit'))) requests += total
     }
   }
   return { tokens, requests }
@@ -639,9 +647,9 @@ function sumUsage(payload, { modelFilter } = {}) {
 async function fetchTodayUsage({ accessKey, secretKey, modelFilter, now = Date.now() }) {
   const day = shanghaiDay(now)
   const query = new URLSearchParams({
+    granularity: 'day',
     start: rfc3339(day.start),
     end: rfc3339(Math.min(now, day.end)),
-    g: 'day',
   }).toString()
   const path = `${STAT_PATH}?${query}`
 
@@ -827,6 +835,139 @@ async function chat(credential, { body, signal } = {}) {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
+// ── 订阅积分口径（企业订阅）────────────────────────────────────────────
+//
+// 七牛控制台的「积分」不是 token：抵扣积分 = 实际用量 × 价格系数，
+// 系数 = 模型刊例价 / ¥0.004 每千 token（订阅文档 2.1、FAQ Q9）。
+//   ⇒ 积分 = tokens × 单价(¥/token) / ¥0.000004
+//
+// 数据来源（都走 AK/SK）：
+//   `/v3/stat/usage/apikey/cost?type=day|month` 按 API Key 分组给 kToken 计数 + 金额，
+//   计费项 key 与 `/v1/market/models` 的 pricing_rules_v2.details_v2 一一对应，
+//   两者相乘即得积分。订阅包的总额/剩余**没有**接口，只能由 `qiniuPlanPoints` 手填。
+const COST_HOST = 'api.qnaigc.com'
+const POINTS_PER_YUAN = 1 / 0.000004 // ¥0.004/千token 基准价 ⇒ 1 积分 = ¥0.000004
+const PRICE_TTL_MS = 6 * 60 * 60 * 1000
+let priceCache = { at: 0, value: null }
+
+async function getCostJson(path, { accessKey, secretKey }) {
+  const res = await fetch(`https://${COST_HOST}${path}`, {
+    headers: {
+      authorization: qiniuAuthorization(accessKey, secretKey, 'GET', path, COST_HOST),
+      accept: 'application/json',
+    },
+  })
+  const payload = await res.json().catch(() => null)
+  if (payload?.status === false) throw new Error(payload?.error ?? `HTTP ${res.status}`)
+  if (!res.ok || !payload) throw new Error(`HTTP ${res.status}`)
+  return payload
+}
+
+/** `/v1/market/models` → { model_id: { 计费项: ¥/token } }（6 小时缓存）。 */
+async function fetchPrices(keys) {
+  if (priceCache.value && Date.now() - priceCache.at < PRICE_TTL_MS) return priceCache.value
+  const payload = await getCostJson('/v1/market/models', keys)
+  const prices = {}
+  for (const model of payload?.data ?? []) {
+    const rule = (model?.pricing_rules_v2 ?? [])[0]?.details_v2 ?? {}
+    const map = {}
+    for (const [item, detail] of Object.entries(rule)) {
+      const unitPrice = Number(detail?.unit_price)
+      if (!Number.isFinite(unitPrice)) continue
+      map[item] = unitPrice / (Number(detail?.unit_size) || 1000)
+    }
+    if (Object.keys(map).length) prices[model.id] = map
+  }
+  priceCache = { at: Date.now(), value: prices }
+  return prices
+}
+
+/** cost 响应里某一把 key 的积分 / token 合计（按脱敏 key 匹配，匹配不到就全账号）。 */
+function sumPoints(payload, prices, apiKey) {
+  let points = 0
+  let tokens = 0
+  let group = null
+  for (const entry of payload?.data?.api_keys ?? []) {
+    const masked = String(entry?.api_key ?? '')
+    const same = !apiKey
+      || masked === apiKey
+      || (apiKey.length >= 8 && (masked.endsWith(apiKey.slice(-4)) || masked.startsWith(apiKey.slice(0, 5))))
+    if (!same) continue
+    group = entry
+    for (const model of entry.models ?? []) {
+      const rule = prices?.[model?.model_id] ?? {}
+      for (const item of model.items ?? []) {
+        const unit = String(item?.usage?.unit ?? '')
+        if (!/token/i.test(unit)) continue
+        const count = Number(item?.usage?.count)
+        if (!Number.isFinite(count)) continue
+        const tok = /k/i.test(unit) ? count * 1000 : count
+        tokens += tok
+        const perToken = rule[item.key]
+        if (perToken !== undefined) points += tok * perToken * POINTS_PER_YUAN
+      }
+    }
+  }
+  return { points, tokens, group }
+}
+
+/** 北京时间某月 1 号 00:00 的毫秒时间戳（plusMonths=1 → 下月 1 号）。 */
+function shanghaiMonthStart(now = Date.now(), plusMonths = 0) {
+  const d = new Date(now + SHANGHAI_OFFSET)
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + plusMonths, 1) - SHANGHAI_OFFSET
+}
+
+/**
+ * 积分窗口（企业订阅）。返回 null 表示「没声明订阅额度」→ 交给旧的 token 档位逻辑。
+ *
+ * 窗口：今日已用（积分 + token）、本月已用；订阅 key 额外给「月度总量 - 已用」百分比。
+ * 月度总量来自 `qiniuPlanPoints`（接口没有订阅余额端点），订阅 key 名来自 `qiniuPlanKey`。
+ */
+async function pointsUsage(keys, options, now, credential) {
+  const monthlyTotal = Number(options?.qiniuPlanPoints ?? 20000000)
+  if (!Number.isFinite(monthlyTotal) || monthlyTotal <= 0) return null
+  const planKeyName = String(options?.qiniuPlanKey ?? 'default-plan').trim()
+  let prices, dayCost, monthCost
+  try {
+    ;[prices, dayCost, monthCost] = await Promise.all([
+      fetchPrices(keys),
+      getCostJson('/v3/stat/usage/apikey/cost?type=day', keys),
+      getCostJson('/v3/stat/usage/apikey/cost?type=month', keys),
+    ])
+  } catch (error) {
+    return [{ name: '积分', display: `读不到积分用量：${error?.message ?? error}` }]
+  }
+
+  const apiKey = String(credential?.key ?? '')
+  const today = sumPoints(dayCost, prices, apiKey)
+  const month = sumPoints(monthCost, prices, apiKey)
+  const isPlan = planKeyName !== '' && (month.group?.name ?? today.group?.name ?? '') === planKeyName
+  const fmtPts = (n) => `${formatTokens(Math.round(n * 10) / 10)}`
+  const windows = [{
+    name: '今日已用',
+    resetsAt: new Date(shanghaiDay(now).end).toISOString(),
+    display: `今日 ${fmtPts(today.points)} 积分（${formatTokens(Math.round(today.tokens))} token）`,
+  }]
+  if (isPlan) {
+    const usedPct = Math.min(100, Number(((month.points / monthlyTotal) * 100).toFixed(6)))
+    windows.push({
+      name: '月度积分',
+      used: usedPct,
+      limit: monthlyTotal,
+      amount: Math.round(month.points * 10) / 10,
+      resetsAt: new Date(shanghaiMonthStart(now, 1)).toISOString(),
+      display: `本月已用 ${fmtPts(month.points)} / 共 ${formatTokens(monthlyTotal)} 积分（${usedPct < 1 ? usedPct.toFixed(3) : usedPct.toFixed(1)}%），剩余 ${fmtPts(Math.max(0, monthlyTotal - month.points))}`,
+    })
+  } else {
+    windows.push({
+      name: '本月已用',
+      resetsAt: new Date(shanghaiMonthStart(now, 1)).toISOString(),
+      display: `本月 ${fmtPts(month.points)} 积分（${formatTokens(Math.round(month.tokens))} token）`,
+    })
+  }
+  return windows
+}
+
 /**
  * 用量窗口。
  *
@@ -856,6 +997,11 @@ async function usage(credential, extras = {}) {
       display: `${keys.hint}；七牛无剩余额度接口（见 README）`,
     }]
   }
+
+  // 订阅积分口径优先：`qiniuPlanPoints` > 0（默认 2000 万）就走积分窗口，
+  // 只有把它显式设成 0 才退回下面的 token 档位逻辑。
+  const points = await pointsUsage(keys, options, now, credential)
+  if (points) return points
 
   let resolved
   try {
