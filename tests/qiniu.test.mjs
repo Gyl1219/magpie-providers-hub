@@ -116,10 +116,11 @@ test('鉴权：插件 options 真的能传进 usage（AK/SK 靠它，不靠登�
     notify: false,
     qiniuAccessKey: 'AK_FROM_OPTIONS',
     qiniuSecretKey: 'SK_FROM_OPTIONS',
+    qiniuPlanPoints: 0,
   })
   const auth = { type: 'api', key: 'sk-KEY' }
   const stub = stubFetch([{
-    match: '/ai/inapi/v3/stat/new',
+    match: '/v3/stat/usage',
     respond: () => json({
       status: true,
       data: [{ name: 'qiniu/conatus-free', items: [{ key: 'output', unit_name: 'token', unit_size_default: 1000, total: 3 }] }],
@@ -315,8 +316,8 @@ test('对话：未登录 / 缺模型 / 连不上 都给明确错误（不抛）'
 test('用量签名：与官方签名规则一致（GET 无 body 的签名串形态）', () => {
   const ak = 'MY_ACCESS_KEY'
   const sk = 'MY_SECRET_KEY'
-  const path = '/ai/inapi/v3/stat/new?g=day&start=2026-10-24T00%3A00%3A00%2B08%3A00'
-  const host = 'api.qiniu.com'
+  const path = '/v3/stat/usage?granularity=day&start=2026-10-24T00%3A00%3A00%2B08%3A00'
+  const host = 'api.qnaigc.com'
   // 独立算一遍签名串（不调被测代码的拼装分支），比对 header
   const signing = `GET ${path}\nHost: ${host}\n\n`
   const expected = `${ak}:${createHmac('sha1', sk).update(signing).digest().toString('base64').replace(/\+/g, '-').replace(/\//g, '_')}`
@@ -381,14 +382,14 @@ test('用量：AK/SK 被填成 API Key（真机槽里三个字段同一串）→
 
 test('用量：填了 AK/SK → 只报已用量，不编百分比（没声明档位）', async () => {
   const stub = stubFetch([{
-    match: '/ai/inapi/v3/stat/new',
+    match: '/v3/stat/usage',
     respond: () => json({
       status: true,
       data: [{ name: 'qiniu/conatus-free', items: [{ key: 'output', unit_name: 'token', unit_size_default: 1000, total: 2.5 }] }],
     }),
   }])
   try {
-    const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuPlanPoints: 0 } })
     assert.equal(rows.length, 1)
     const [w] = rows
     assert.equal(w.name, '今日已用')
@@ -400,7 +401,7 @@ test('用量：填了 AK/SK → 只报已用量，不编百分比（没声明档
     assert.equal(w.resetsAt, new Date(qiniuShanghaiDay().end).toISOString())
     // 签名头确实带上了，且路径含查询串
     assert.match(stub.calls[0].headers.authorization, /^Qiniu AK:/)
-    assert.match(stub.calls[0].url, /stat\/new\?/)
+    assert.match(stub.calls[0].url, /\/v3\/stat\/usage\?/)
   } finally {
     stub.restore()
   }
@@ -408,7 +409,7 @@ test('用量：填了 AK/SK → 只报已用量，不编百分比（没声明档
 
 test('用量：声明档位 → 百分比窗口，且只统计免费模型', async () => {
   const stub = stubFetch([{
-    match: '/ai/inapi/v3/stat/new',
+    match: '/v3/stat/usage',
     respond: () => json({
       status: true,
       data: [
@@ -422,7 +423,7 @@ test('用量：声明档位 → 百分比窗口，且只统计免费模型', asy
     const FIXED_NOW = Date.parse('2026-11-15T12:00:00+08:00')
     const rows = await qiniuChannel.usage(
       CRED,
-      { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuActivityTier: 'verified' }, now: FIXED_NOW },
+      { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuActivityTier: 'verified', qiniuPlanPoints: 0 }, now: FIXED_NOW },
     )
     const [w] = rows
     assert.equal(w.name, '今日额度')
@@ -464,18 +465,128 @@ test('用量：AK/SK 从插件 options 读，只报「配没配好」，永不�
   assert.match(qiniuReadCredentials({ qiniuAccessKey: 'sk-xxx', qiniuSecretKey: 'SK' }).hint, /qiniuAccessKey 填成了 API Key/)
   assert.equal(qiniuReadCredentials({ qiniuAccessKey: 'AK' }).configured, false, '只配一半 = 没配，不是错')
   assert.deepEqual(
-    qiniuReadCredentials({ qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' }),
+    qiniuReadCredentials({ qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuPlanPoints: 0 }),
     { configured: true, accessKey: 'AK', secretKey: 'SK' },
   )
 })
 
 test('用量：AK/SK 被拒（401）→ 卡片上说清原因，且不画假进度条', async () => {
-  const stub = stubFetch([{ match: '/ai/inapi/v3/stat/new', respond: () => json({ error: 'bad token' }, 401) }])
+  const stub = stubFetch([{ match: '/v3/stat/usage', respond: () => json({ error: 'bad token' }, 401) }])
   try {
-    const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuPlanPoints: 0 } })
     assert.equal(rows.length, 1)
     assert.match(rows[0].display, /七牛拒绝了 AK\/SK/)
     assert.equal(rows[0].used, undefined, '读失败也不能出百分比')
+  } finally {
+    stub.restore()
+  }
+})
+
+
+// ── 订阅积分口径（企业订阅：积分 = token × 刊例价系数）──────────────────
+
+const MARKET = {
+  status: true,
+  data: [{
+    id: 'deepseek/deepseek-v4.1-flash',
+    pricing_rules_v2: [{
+      details_v2: {
+        output_peak: { unit_name: 'token', unit_size: 1000, unit_price: 0.008 },
+        ncache_peak: { unit_name: 'token', unit_size: 1000, unit_price: 0.002 },
+      },
+    }],
+  }],
+}
+const costPayload = (apiKey, name, outputK, ncacheK) => ({
+  status: true,
+  data: {
+    timezone: 'Asia/Shanghai',
+    api_keys: [{
+      api_key: apiKey,
+      name,
+      total_fee: 0.01,
+      models: [{
+        model_id: 'deepseek/deepseek-v4.1-flash',
+        items: [
+          { key: 'output_peak', usage: { count: outputK, unit: 'k/tokens' }, fee: 0 },
+          { key: 'ncache_peak', usage: { count: ncacheK, unit: 'k/tokens' }, fee: 0 },
+        ],
+      }],
+    }],
+  },
+})
+
+test('积分：订阅 key 出「今日已用 + 月度已用/2000 万」，积分按刊例价系数折算', async () => {
+  const key = 'sk-abcdefghij4a02'
+  const stub = stubFetch([
+    { match: '/v1/market/models', respond: () => json(MARKET) },
+    { match: 'cost?type=day', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 0.02, 0.06)) },
+    { match: 'cost?type=month', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 100, 0)) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.equal(rows.length, 2)
+    // 今日：20 token × ¥0.008/千 + 60 token × ¥0.002/千 → 40 + 30 = 70 积分，80 token
+    assert.equal(rows[0].name, '今日已用')
+    assert.equal(rows[0].display, '今日 70 积分（80 token）')
+    assert.equal(rows[0].used, undefined, '今日窗口不出百分比')
+    // 本月：10 万 token 全走 output_peak → 20 万积分 / 2000 万 = 1%
+    assert.equal(rows[1].name, '月度积分')
+    assert.equal(rows[1].limit, 20000000)
+    assert.equal(rows[1].used, 1)
+    assert.equal(rows[1].amount, 200000)
+    assert.equal(rows[1].display, '本月已用 20 万 / 共 2000 万 积分（1.0%），剩余 1980 万')
+    assert.equal(typeof rows[1].resetsAt, 'string', '重置点靠 resetsAt 表达')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('积分：非订阅 key 只报「本月已用」，不套 2000 万额度', async () => {
+  const key = 'sk-abcdefghij9999'
+  const stub = stubFetch([
+    { match: '/v1/market/models', respond: () => json(MARKET) },
+    { match: 'cost?type=day', respond: () => json(costPayload('sk-abcd*****9999', 'pay-as-you-go', 0, 0)) },
+    { match: 'cost?type=month', respond: () => json(costPayload('sk-abcd*****9999', 'pay-as-you-go', 1, 0)) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.equal(rows[1].name, '本月已用')
+    assert.equal(rows[1].limit, undefined, '非订阅 key 不编额度')
+    assert.match(rows[1].display, /^本月 2000 积分/)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('积分：qiniuPlanPoints 显式设 0 → 退回旧的 token 档位逻辑', async () => {
+  const stub = stubFetch([
+    { match: '/v3/stat/usage', respond: () => json({ status: true, data: [{ name: 'qiniu/conatus-free', items: [{ key: 'output', unit_name: 'token', unit_size_default: 1000, total: 1 }] }] }) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage(
+      CRED,
+      { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuPlanPoints: 0 } },
+    )
+    assert.equal(rows.length, 1)
+    assert.match(rows[0].display, /今日已用 1000/)
+    assert.equal(stub.calls[0].url.includes('/v1/market/models'), false, '不查价目表')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('积分：cost 接口挂了 → 说清原因，不抛、不出假百分比', async () => {
+  const stub = stubFetch([
+    { match: '/v1/market/models', respond: () => json(MARKET) },
+    { match: 'cost?type=day', respond: () => json({ status: false, error: 'boom' }) },
+    { match: 'cost?type=month', respond: () => json({ status: false, error: 'boom' }) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.equal(rows.length, 1)
+    assert.match(rows[0].display, /读不到积分用量/)
+    assert.equal(rows[0].used, undefined)
   } finally {
     stub.restore()
   }

@@ -274,9 +274,23 @@ Google 对这个自动化标记直接拒掉（`--disable-blink-features=Automati
 移植自 [lakegan/opencode-qiniu-auth](https://github.com/lakegan/opencode-qiniu-auth)（MIT，
 授权原文见 `LICENSES/opencode-qiniu-auth-MIT.txt`）。
 
-- **两种凭据分工**：控制台 API Key（`sk-`，走 Bearer）只用来调模型；查「今日已用」另需
+- **两种凭据分工**：控制台 API Key（`sk-`，走 Bearer）只用来调模型；查用量另需
   AK/SK —— 这对密钥权限极高，只送给用量接口，**绝不复用去调模型**。不填 AK/SK 也能用，只是
   读不到用量。
+- **用量端点已换代**：`api.qiniu.com/ai/inapi/v3/stat/new` 已下线（HTTP 404），现役是
+  `api.qnaigc.com/v3/stat/usage?granularity=day&start=…&end=…`（RFC3339，AK/SK 签名，响应把模型
+  包在 `data[].models[]`、单位 `unit:"kToken"`）。
+- **默认按订阅积分显示**（企业订阅：积分 = 实际用量 × 价格系数，系数 = 刊例价 / ¥0.004 每千 token
+  ⇒ `积分 = tokens × 单价(¥/token) / ¥0.000004`）：
+  ```bash
+  magpie plugin options magpie-providers-hub '{"qiniuAccessKey":"…","qiniuSecretKey":"…","qiniuPlanPoints":20000000,"qiniuPlanKey":"default-plan"}'
+  ```
+  卡片出「今日 N 积分（M token）」+「本月已用 X / 共 2000 万 积分（p%），剩余 Y」。
+  `qiniuPlanPoints` = 月度总额（订阅余额**没有**接口，只能手填，默认 2000 万）；
+  `qiniuPlanKey` = 订阅专用 key 的名字（cost 接口按 `data[].api_keys[].name` 给），
+  不对上的 key 只报「本月已用」、不套额度；把 `qiniuPlanPoints` 设成 `0` 则退回旧的 token 档位口径。
+  积分数据来自 `/v3/stat/usage/apikey/cost?type=day|month` 与 `/v1/market/models` 的
+  `pricing_rules_v2`（价目表缓存 6 小时）。
 - 协议是 OpenAI 兼容的 `{base}/chat/completions`，默认接入点 `https://api.qnaigc.com/v1`；
   目录是 `{base}/models`（可匿名读）。
 - ⚠️ **模型 id 带斜杠**（`deepseek/deepseek-v4-pro`），而聚合层的 `resolve()` 只取最后一段
@@ -332,7 +346,9 @@ magpie plugin on  "<目录>"
 ```
 
 ⚠️ 插件选项是**插件级**（所有实例共享同一个 options 对象）：
-`magpie plugin options hub-astudio '{"snapshotRefreshMinutes":10}'`
+`magpie plugin options magpie-providers-hub '{"snapshotRefreshMinutes":10}'`
+（名字是**包名** `magpie-providers-hub`；`hub-astudio` 这类 provider id 不是插件名，
+`magpie plugin options hub-astudio` 会报 `no plugin "hub-astudio"`）
 （`snapshotRefreshMinutes` 控制页面快照的刷新周期，默认 5 分钟，0 = 关闭）
 
 ### 签到制渠道：记得打开 magpie 的自动签到
