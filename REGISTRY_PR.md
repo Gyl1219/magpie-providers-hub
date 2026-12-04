@@ -48,7 +48,7 @@ Marvis 单独说明（本条 PR 的审核重点）：
 > node tools/registry-entry.mjs --check  # 校验条数、files 一致性、摘要规则
 > ```
 >
-> 当前实跑结果：**14 条渠道，`summary.zh` 699 字，`summary.en` 1342 字符**。
+> 当前实跑结果：**14 条渠道，`summary.zh` 700 字，`summary.en` 1394 字符**。
 
 ```json
 {
@@ -72,8 +72,8 @@ Marvis 单独说明（本条 PR 的审核重点）：
   ],
   "community": true,
   "summary": {
-    "en": "Fourteen providers in one install: AStudio, Accio, LobsterAI, MagiCrew (CN + Intl), AutoClaw (Intl + CN), Loomy, MonkeyCode (CN + Intl), Qiniu MaaS, Tencent Marvis, Today (CN + Intl). One provider per channel (hub-<channel>): own sign-in, metering, switch and failover. AStudio: Spark + DeepSeek, daily check-in points; the standalone astudio plugin uses Responses, same points pool. Accio: 15 models billed by multiplier. LobsterAI: DeepSeek/GLM/Kimi, image input. MagiCrew: points banded by expiry. AutoClaw: reads the desktop login or a pasted token; import rotates the one-time refresh token and signs the desktop app out; no web OAuth or SMS here (use opencode-autoclaw-auth); one balance. Loomy: WeChat QR or SMS; opencode-loomy-auth has SMS and pasted session only; one balance. MonkeyCode: sign-in swaps the key, three quota tiers. Qiniu MaaS: sk- API key for inference, optional AK/SK for read-only usage. Marvis: QQ / WeChat OAuth in an isolated browser profile; no process-memory reading, no import of stored sign-in; no check-in endpoint. Today: paste a session cookie; requests stay in your Today main conversation and may be saved to memory; no tool calls, one account serialized. Intl site has email OTP upstream, unimplemented here: cookie only. Third-party adapter of iJetLi/dsh-providers-hub (MIT); no DSH needed at runtime.",
-    "zh": "十四条供应商一起装：AStudio（讯飞）、Accio（阿里）、LobsterAI（有道龙虾）、超级麦吉 MagiCrew（国内+国际）、AutoClaw（国内+国际）、Loomy（讯飞）、MonkeyCode（国内+国际）、七牛云 MaaS、腾讯 Marvis、Today（国内+国际）。一渠道一供应商（hub-渠道），各自登录、额度、开关与故障转移。AStudio：星火与 DeepSeek，签到送积分；独立 astudio 插件走 Responses，共用积分池。Accio：15 模型按倍率计费。LobsterAI：DeepSeek/GLM/Kimi，可看图。MagiCrew：积分按到期日分档。AutoClaw：读桌面登录态或贴 token；导入会轮换一次性 refresh_token，桌面客户端会被登出、需重登；不支持网页 OAuth 与短信（用 opencode-autoclaw-auth）；共用同一积分。Loomy：微信扫码或短信；opencode-loomy-auth 只有短信与粘贴 session；共用同一积分。MonkeyCode：登录换 Key，三档额度。七牛云：sk- API Key 调模型，AK/SK 仅用于只读用量。Marvis：QQ / 微信在隔离浏览器里 OAuth，不读进程内存、不导入登录态；无签到端点。Today：贴会话 Cookie；请求留在你的 Today 主对话，也可能被记进记忆；不支持工具调用，同账号串行；国际站上游有邮箱验证码，本插件尚未实现，仍只用 Cookie。第三方适配 iJetLi/dsh-providers-hub（MIT）。"
+    "en": "Fourteen providers in one install: AStudio, Accio, LobsterAI, MagiCrew (CN + Intl), AutoClaw (Intl + CN), Loomy, MonkeyCode (CN + Intl), Qiniu MaaS, Tencent Marvis, Today (CN + Intl). One provider per channel (hub-<channel>): own sign-in, metering, switch and failover. AStudio: Spark + DeepSeek, daily check-in points; the standalone plugin uses Responses, same pool. Accio: 15 models by multiplier. LobsterAI: DeepSeek/GLM/Kimi, image input. MagiCrew: points banded by expiry. AutoClaw: reads the desktop login or a pasted token; import rotates the one-time refresh token and signs the desktop app out; no web OAuth or SMS (use opencode-autoclaw-auth); one balance. Loomy: WeChat QR or SMS; opencode-loomy-auth has SMS and pasted session; one balance. MonkeyCode: sign-in swaps the key, three quota tiers. Qiniu MaaS: sk- key for inference, optional AK/SK for read-only usage. Marvis: QQ / WeChat OAuth in an isolated browser profile; no process-memory reading, no import of stored sign-in; no check-in endpoint; it rewrites vendor identity sentences in system messages to a neutral Chinese line (upstream rejects English identity sentences). Today: paste a session cookie; requests stay in your Today conversation and may enter memory; no tool calls, one account serialized. Intl site has email OTP upstream, unimplemented: cookie only. Third-party adapter of iJetLi/dsh-providers-hub (MIT).",
+    "zh": "十四条供应商一起装：AStudio（讯飞）、Accio（阿里）、LobsterAI（有道龙虾）、超级麦吉 MagiCrew（国内+国际）、AutoClaw（国内+国际）、Loomy（讯飞）、MonkeyCode（国内+国际）、七牛云 MaaS、腾讯 Marvis、Today（国内+国际）。一渠道一供应商（hub-渠道），各自登录、额度、开关与故障转移。AStudio：星火与 DeepSeek，签到送积分；独立插件走 Responses，同积分池。Accio：15 模型按倍率计费。LobsterAI：DeepSeek/GLM/Kimi，可看图。MagiCrew：积分按到期分档。AutoClaw：读桌面登录态或贴 token；导入会轮换 refresh_token，桌面端需重登；不支持网页 OAuth 与短信（用 opencode-autoclaw-auth）；同一积分。Loomy：微信扫码或短信；opencode-loomy-auth 只有短信与粘贴 session；同一积分。MonkeyCode：登录换 Key，三档额度。七牛云：sk- Key 调模型，AK/SK 读用量。Marvis：QQ / 微信在隔离浏览器里 OAuth，不读进程内存、不导登录态；无签到端点；会把 system 里点名他厂的身份句换成中性中文句（上游拦英文身份句）。Today：贴会话 Cookie；请求留在你的 Today 主对话，也可能被记进记忆；不支持工具调用，同账号串行；国际站上游有邮箱验证码，本插件未实现，仍用 Cookie。第三方适配 iJetLi/dsh-providers-hub（MIT）。"
   }
 }
 ```
@@ -112,8 +112,22 @@ Marvis 现在随包，所以它在发布目录里一定存在。
 - 域名 `yybadaccess.3g.qq.com` 与 OAuth app id 待 maintainer 确认；如不接受，
   可先只合另外 13 条（已由 #1956 合并），本条 PR 单独关闭即可，不影响既有渠道。
 
-npm 版本要求：**0.13.12 起**。0.13.11 及更早的包内没有 `src/marvis.mjs`，
+npm 版本要求：**0.13.13 起**。0.13.12 仍有免费 scene 旁路并会读本机 svid，不要用；0.13.11 及更早的包内没有 `src/marvis.mjs`，
 若 registry 先列出 `hub-marvis` 而用户装到旧包，会出现空供应商。
+
+### #1999 复审（yetone）五条的处置
+
+| # | 要求 | 处置 |
+|---|---|---|
+| 1 | 删掉免费 scene 旁路（`MARVIS_SCENE` 覆盖 + 描述 memory 免费的注释） | 已删。`Marvis-Scene` 固定 `preload_summary`，无环境变量覆盖；源码守卫测试禁止回退 |
+| 2 | 删掉读 Marvis 客户端 device id（`reg query HKCU\SOFTWARE\Tencent\Marvis\Env /v svid`） | 已删。登录兜底改用每次随机的 `newDeviceGuid()`；源码守卫测试禁止出现 `svid` / `deviceGuid` |
+| 3 | 提供一条真机成功请求（日期、模型、脱敏状态与回复） | **无法提供**：4100404 是上游 QIMEI/uskey 设备身份门禁，第三方进程过不去（见下节） |
+| 4 | 要么在 README 与 registry 摘要都写清会改写身份句，要么别改 prompt | 已披露：README「marvis」节、NOTICE、registry 摘要 zh/en 都写明「把 system/developer 里点名他厂的身份句换成中性中文句（上游拦英文身份句），user 消息不动」 |
+| 5 | 修好的 Marvis 必须与这条 registry 改动同名版本 | 本条 PR 要求 **npm 0.13.13 起**；0.13.13 即修复版（scene 钉死、不读 svid、披露身份句改写） |
+
+### 4100404 的结论（给 reviewer）
+
+上游 `iJetLi/dsh-providers-hub` 的 `docs/agent-notes/providers-marvis.md` 记录 2026-11-18 的 24 格实测：不带 system、删掉整个 `Ual-Access-MarvisExt`、换账号，全部 `403 4100404`；真品 `uskey` 是 524 字符 / 解码 392 字节 / 前缀恒 `CsDVDCER` / 约 60 秒 TTL，由 QIMEI SDK 在 agent 进程内生成，第三方进程无法离线复刻。本仓与上游公开实现的请求头字段逐项一致，都过不去；上游 `src/marvis.ts` 自 2026-11-09 `5aad8696` 之后没有 marvis 修复。上游维护者也说过「Marvis 用多了触发风控，只能静置冷却」（`iJetLi/dsh-providers-hub#198`）。因此这条渠道目前对第三方插件实质不可用，不是本仓能修的 bug。
 
 **Title**
 
@@ -147,7 +161,7 @@ registry: magpie-providers-hub 补登 Marvis（14 providers）
 **验证**
 
 - `node --test --import ./tests/setup.mjs tests/*.test.mjs` 全绿；
-- `node tools/registry-entry.mjs --check` 与 `node tools/check-registry-doc.mjs` 通过（14 条，`summary.zh` 699 字，`summary.en` 1342 字符）;
+- `node tools/registry-entry.mjs --check` 与 `node tools/check-registry-doc.mjs` 通过（14 条，`summary.zh` 700 字，`summary.en` 1394 字符）;
 - `npm pack` 后确认包内有 `src/marvis.mjs`、无 `src/baizhi.mjs`，解包 import 后恰好 14 个 provider；
 - 不写宿主文件，`tests/no-host-writes.test.mjs` 持续覆盖。
 
@@ -168,7 +182,7 @@ registry: magpie-providers-hub 补登 Marvis（14 providers）
 | #1448 | 防冒名判据 + 登记 `hub-qwenwork-intl` | 已关闭；摘要不再写防冒名句，qwenwork-intl 未接回注册点，不登记 |
 | #1758 | 加 Today 双渠道（11 → 13） | 已关闭并由 #1956 吸收 |
 | #1956 | Today 双渠道 + 摘要修正 + Today 锁/切模型修复 | **已合并**（merge commit `a5e002d9e61108016099e54931ab80d8f78186f7`），条目为 13 条 |
-| 本条 | 补登 `hub-marvis`（13 → 14） | 待开；npm 0.13.12 起 |
+| 本条 | 补登 `hub-marvis`（13 → 14） | 已开 #1999；npm 0.13.13 起 |
 
 ## 四、合并后验证
 
@@ -187,10 +201,10 @@ npm 包发布后需直查官方 registry 确认版本传播完成；不能只看
 cd magpie-providers-hub
 
 node tools/registry-entry.mjs --check
-# registry 条目校验通过：14 条渠道，summary.zh 699 字，summary.en 1342 字符
+# registry 条目校验通过：14 条渠道，summary.zh 700 字，summary.en 1394 字符
 
 node tools/check-registry-doc.mjs
-# REGISTRY_PR.md 与代码一致：14 条渠道，summary.zh 699 字，summary.en 1342 字符
+# REGISTRY_PR.md 与代码一致：14 条渠道，summary.zh 700 字，summary.en 1394 字符
 
 npm test
 ```

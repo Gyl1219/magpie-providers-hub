@@ -270,6 +270,12 @@ Google 对这个自动化标记直接拒掉（`--disable-blink-features=Automati
 - **登录只有 QQ / 微信两条路**：都开隔离浏览器窗口，不用你的日常浏览器；
   **没有粘贴 token 的入口，也不读取或导入其它进程的登录态**。续期走
   `/marvis_client_login/marvis_refresh_token`（轮换，落槽才算活）。
+- **请求头里的 `Marvis-Scene` 固定为 `preload_summary`**：正常计费口径，不吃环境变量、
+  没有「免额度」旁路。
+- **会改写 `system` / `developer` 里的身份句**：Marvis 网关把英文身份句（点名 Claude、
+  Codex、OpenAI 等）判成 `4100406` 非法请求，所以发出去之前只把**那一句身份本体**
+  换成中性的「你是运行在开发者终端里的编程助手」，句后原有的约束原样保留；
+  `user` 消息和你自己写的内容一个字都不动。
 
 ### qiniu（七牛云 MaaS）
 

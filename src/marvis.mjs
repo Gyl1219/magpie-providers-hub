@@ -22,7 +22,7 @@
 import { createHash, randomUUID, randomBytes } from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir, hostname, userInfo } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:net'
 
@@ -57,20 +57,8 @@ const CLIENT_VERSION = '1.60.3300.765'
 /** uskey 总长（字节）—— Marvis 设备指纹的长度，实测 376 */
 const USKEY_BYTES = 376
 
-/**
- * `Marvis-Scene` —— **决定这次请求扣不扣额度**。
- *
- * ⚠ 2026-11-07 实测（钱包 used_tokens 差额）：
- *     preload_summary / ask_user_resolve / computer_use_direct / aigc_marvis_persona → 正常扣
- *     memory  → **0（完全免费）**
- *   `memory` 下流式、工具调用、系统提示词、大 max_tokens、长上下文全部正常。
- *   推测是产品设计（记忆总结不计费）。**随时可能被上游修掉** ——
- *   所以留了环境变量一键切回：`MARVIS_SCENE=preload_summary`
- */
-// ⚠️ 公开版默认 preload_summary（codearts 口径，正常计费）。
-//    「memory 不扣额度」是私仓的旁路，只在本机 marvis-private.mjs 里启用。
-const DEFAULT_SCENE = 'preload_summary'
-const currentScene = () => process.env.MARVIS_SCENE || DEFAULT_SCENE
+/** `Marvis-Scene`：固定 `preload_summary`，走正常计费口径（不提供免费旁路）。 */
+const SCENE = 'preload_summary'
 
 // ── 设备指纹 ───────────────────────────────────────────────────────────────
 //
@@ -136,7 +124,7 @@ function llmHeaders(acct, opts = {}) {
     'Marvis-AgentTag': opts.agentTag ?? 'auto_discovery',
     'Marvis-Conversation-ID': opts.conversationId ?? '',
     'Marvis-Response-ID': opts.responseId ?? '',
-    'Marvis-Scene': opts.scene ?? currentScene(),
+    'Marvis-Scene': opts.scene ?? SCENE,
     'Marvis-Protocol-Version': '1000',
     'X-Device-GUID': acct.guid ?? '',
     'Ual-Access-MarvisExt': marvisExt(acct),
@@ -893,12 +881,12 @@ function ttlFor(loginType) {
 // ── 虚拟设备 guid（每账号一台「虚拟设备」）────────────────────────────────
 //
 // ⚠ 实测：Marvis 上游把 token 绑定在 `guid` 上（同 token + 随机 guid → 401）。
-//   客户端默认所有账号共用本机 svid，**新号登录会把旧号顶掉**；给每个账号
+//   客户端默认所有账号共用同一台本机设备，**新号登录会把旧号顶掉**；给每个账号
 //   分配独立 guid，多个号就能并存。
 // ⚠ 登录过程中的 state → guid 映射**不能**用模块级变量：宿主同进程服务多个账号，
 //   两个登录窗口并行会串号 —— 按 OAuth state 分开存。
 
-/** 生成一个 32 位小写 hex 的设备 guid（与 Marvis 的 svid 同形状） */
+/** 生成一个 32 位小写 hex 的设备 guid（登录时使用） */
 function newDeviceGuid() {
   return randomBytes(16).toString('hex')
 }
@@ -1159,7 +1147,7 @@ async function parseCallback(callbackUrl, body, opts = {}) {
   const state = stateOfCallback(callbackUrl) || opts.state || ''
   // guid 绝不能是 undefined（老代码传 undefined 只会拿到 -109）
   const guid =
-    opts.guid || (loginType === 'WX' && /^[0-9a-f]{32}$/i.test(state) ? state : '') || deviceGuid()
+    opts.guid || (loginType === 'WX' && /^[0-9a-f]{32}$/i.test(state) ? state : '') || newDeviceGuid()
 
   const text = String(body ?? '').trim()
   // ⚠ 不能只看 startsWith("{") —— 浏览器渲染 JSON 会加缩进/包装；抠第一个 { 到最后一个 }
@@ -1219,28 +1207,6 @@ function safeDecode(s) {
   } catch {
     return String(s)
   }
-}
-
-/**
- * 本机设备 guid：注册表 `HKCU\SOFTWARE\Tencent\Marvis\Env\svid`；没装 Marvis 时
- * 用「机器名 + 用户名」派生（同一台机器永远同一个）。
- * ⚠ `reg` 的路径必须 String.raw —— JS 里 `\S` `\T` 是无效转义，反斜杠会被吃掉。
- */
-function deviceGuid() {
-  try {
-    // ⚠ 必须 String.raw，见上
-    const out = execFileSync('reg', ['query', String.raw`HKCU\SOFTWARE\Tencent\Marvis\Env`, '/v', 'svid'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 3000,
-    })
-    const m = /svid\s+REG_SZ\s+([0-9a-fA-F]{32})/.exec(out)
-    if (m) return m[1].toLowerCase()
-  } catch {
-    /* 没装 Marvis 或没有这个键，用派生值 */
-  }
-  const seed = `${hostname()}|${userInfo?.().username ?? ''}|marvis`
-  return createHash('md5').update(seed).digest('hex')
 }
 
 // ── 隔离浏览器 + CDP 拦回调（browser.mjs 压平）────────────────────────────
@@ -2004,7 +1970,7 @@ function loginCredential(acct, loginTypeKey) {
 
 /** QQ / 微信 OAuth 流（隔离浏览器 + CDP 拦回调 + guid 绑定换取） */
 function oauthLoginFlow(loginType, deps) {
-  // ⚠ 每个账号一个独立虚拟 guid，而不是共用本机 svid —— 否则新号登录会把旧号顶掉
+  // ⚠ 每个账号一个独立虚拟 guid，而不是共用同一台本机设备 —— 否则新号登录会把旧号顶掉
   const guid = newDeviceGuid()
   const url = authorizeUrl(loginType, guid)
   // 用 QQ/微信 回传的 state 关联这次登录与 guid（WX 的 state 本身就是 guid）
@@ -2171,7 +2137,6 @@ export {
   rewriteIdentityMessages as marvisRewriteIdentityMessages,
   dropEmptyTools as marvisDropEmptyTools,
   syntheticUskey as marvisSyntheticUskey,
-  currentScene as marvisScene,
   CHAT_URL as MARVIS_CHAT_URL,
   WALLET_URL as MARVIS_WALLET_URL,
   BASE as MARVIS_BASE,

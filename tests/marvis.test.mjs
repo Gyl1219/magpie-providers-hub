@@ -11,7 +11,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 
 const MARVIS_URL = new URL('../src/marvis.mjs', import.meta.url)
@@ -455,16 +455,26 @@ if (!existsSync(MARVIS_URL)) {
     assert.match(marvisUalSignature('{}', ts, nonce), /^[0-9a-f]{32}$/)
   })
 
-  test('llmHeaders：Marvis-Scene 默认 preload_summary（公开版按 codearts 计费口径）', () => {
-    delete process.env.MARVIS_SCENE
-    assert.equal(marvisLlmHeaders(ACCT)['Marvis-Scene'], 'preload_summary')
+  test('llmHeaders：Marvis-Scene 固定 preload_summary（环境变量不再生效）', () => {
+    assert.equal(marvisLlmHeaders(ACCT)['Marvis-Scene'], 'preload_summary', '默认按正常计费口径')
     const saved = process.env.MARVIS_SCENE
-    process.env.MARVIS_SCENE = 'preload_summary'
+    process.env.MARVIS_SCENE = 'memory'
     try {
-      assert.equal(marvisLlmHeaders(ACCT)['Marvis-Scene'], 'preload_summary')
+      assert.equal(
+        marvisLlmHeaders(ACCT)['Marvis-Scene'],
+        'preload_summary',
+        'MARVIS_SCENE 环境变量不得再切换 scene（免费旁路已删）',
+      )
     } finally {
       if (saved === undefined) delete process.env.MARVIS_SCENE
       else process.env.MARVIS_SCENE = saved
+    }
+  })
+
+  test('源码守卫：不得残留 MARVIS_SCENE / deviceGuid / svid', () => {
+    const src = readFileSync(MARVIS_URL, 'utf8')
+    for (const token of ['MARVIS_SCENE', 'deviceGuid', 'svid']) {
+      assert.equal(src.includes(token), false, `src/marvis.mjs 不应再出现 ${token}`)
     }
   })
 

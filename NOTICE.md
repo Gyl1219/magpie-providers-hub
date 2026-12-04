@@ -43,6 +43,10 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 不包含读取其它进程内存或导入本机登录态的实现。新域名与 OAuth app id 待 maintainer 确认，
 因此它的社区 registry 登记单独一条 PR（渠道本身自 0.13.12 起随包）。
 
+两条需要知会的行为：请求头 `Marvis-Scene` 固定 `preload_summary`（正常计费，无免额度旁路）；
+发请求前会把 `system` / `developer` 消息里点名 Claude / Codex / OpenAI 等厂商的**身份句本体**
+换成中性的中文身份句（上游把英文身份句判为 `4100406`），句后约束与 `user` 消息保持原样。
+
 本机按需、不随包发布的一条：
 
 - `hub-baizhi`（百智云）：`ai-models.app.baizhi.cloud/api/anthropic/v1/messages`，
