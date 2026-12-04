@@ -171,15 +171,15 @@ magicrew 的 granted:false → claimed+site.dailyGrant）。done 只留给
   消费后救不回，只能重登。
 - 提交信息用 `-F <file>`（PowerShell 内联多行会乱）；临时草稿文件进 .gitignore
 
-## 7. 形态：一个插件，十三条随包供应商
+## 7. 形态：一个插件，十四条随包供应商
 
 0.3.x 是「一个 provider id `providers-hub` 内部聚合十渠道」。v0.4.0 拆成
 **每个渠道一条供应商**：magpie 的 failover 与开关都是 provider 粒度，聚合形态下
 跨渠道切换与单渠道关闭都做不到（issue #1）。
 
-随包条数以 `tools/registry-entry.mjs` 的 `SHIPPED_IDS` 为唯一真源（当前 13 条），
+随包条数以 `tools/registry-entry.mjs` 的 `SHIPPED_IDS` 为唯一真源（当前 14 条，含 Marvis），
 `tests/registry-doc.test.mjs` 会对着 `package.json` 的 `files` 逐项核；另有
-`hub-baizhi`、`hub-marvis`（注册但不随包，文件缺失时入口安全跳过）与
+`hub-baizhi`（注册但不随包，文件缺失时入口安全跳过）与
 `hub-qwenwork-intl`（源码在、注册点未接回）。
 加/删渠道时**先改 `files` 与 `SHIPPED_IDS`，再改文档** —— 反过来的顺序就是 issue #26 的成因。
 

@@ -1,17 +1,17 @@
-// 多供应商层：**一个插件，十三条随包供应商**（每个供应商 = 一个渠道）。
+// 多供应商层：**一个插件，十四条随包供应商**（每个供应商 = 一个渠道）。
 //
 // ## 形态：一个渠道一个供应商（v0.4.0 起）
 //
 // `makeHubPlugin(channel)` 为每个渠道造一个插件函数；`index.mjs` 每个渠道导出一个
-// ⇒ magpie 里出现十三条随包供应商（`hub-astudio`、`hub-accio`…），各自登录/额度/
+// ⇒ magpie 里出现十四条随包供应商（`hub-astudio`、`hub-accio`…），各自登录/额度/
 // 开关/故障转移。模型 id 由 magpie 拼成 `hub-astudio/glm-5.3`（**渠道前缀已去掉**，
 // 因为一个供应商只服务一个渠道）。
 //
 // 历史：v0.3.x 是「一个供应商 `providers-hub` 内部聚合十渠道」，模型 id 形如
 // `providers-hub/officeace/glm-5.3`。拆开的原因：magpie 的 failover / 单渠道开关
 // 都是 **provider 粒度**，聚合形态下二者都做不到（见 README「已知边界」）。
-// v0.5.0 一度只保留五条；此后按 #614 新标准陆续加回/新增，现为十三条随包
-// （另有 `hub-baizhi`、`hub-marvis` 本机按需，见 index.mjs 头注）。
+// v0.5.0 一度只保留五条；此后按 #614 新标准陆续加回/新增，现为十四条随包
+// （另有 `hub-baizhi` 本机按需，见 index.mjs 头注）。
 //
 // ## 凭据：只存 magpie 账号槽（多账号），插件侧只在内存里流转
 //
@@ -52,9 +52,10 @@ import { CHANNEL_ICONS } from './icons.mjs'
 // ── 按需加载的渠道（existsSync + 动态 import，文件不在就静默跳过）──────────
 // ⚠️ 这张表**不决定随不随包**：随包与否只看 package.json 的 `files`
 //   （真源是 tools/registry-entry.mjs 的 SHIPPED_IDS，tests/registry-doc.test.mjs 对着核）。
-//   表里现在既有随包的（qiniu / loomy / monkeycode），也有本机按需的
-//   （baizhi、marvis、lingxi、marvis-private、doubaowork / dola）。
-//   marvis 暂不随包：新域名与 QQ/微信 OAuth app id 待 maintainer 确认。
+//   表里现在既有随包的（qiniu / loomy / monkeycode / marvis），也有本机按需的
+//   （baizhi、lingxi、marvis-private、doubaowork / dola）。
+//   marvis 随包，但新域名与 QQ/微信 OAuth app id 待 maintainer 确认 —— 因此它的
+//   community registry 登记单独一条 PR。
 //   历史上 #652 评审要求「未过审渠道不得混进发布版本」，那条约束落在 `files` 上，
 //   所以新增渠道的流程是：先接注册点（这张表 + CHANNELS），再决定 files 里要不要。
 const lazyChannels = {
@@ -113,7 +114,7 @@ const PROVIDER_NAME_OVERRIDES = {}
  */
 const CHANNELS = [
   astudioChannel, accioChannel, lobsteraiChannel, magicrewChannel, magicrewIntlChannel,
-  // 公开 marvis 暂不随包（新域名 / OAuth app id 待 maintainer 确认）；
+  // 公开 marvis 随包（registry 登记另走一条 PR：域名 / OAuth app id 待确认）；
   // 私有那条（marvis-private）是本机薄壳，文件不在就跳过。
   ...(lazyLoaded.marvis ? [lazyLoaded.marvis] : []),
   ...(lazyLoaded.lingxi ? [lazyLoaded.lingxi] : []),

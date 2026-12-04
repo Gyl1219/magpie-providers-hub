@@ -5,7 +5,8 @@
 //   本文件只测**宿主契约层**（AGENTS §5）—— 信封处理、错误分流的 Response 形态、
 //   成功流透传、usage 窗口形状、渠道对象形状。
 //
-// ⚠ src/marvis.mjs 是公开源码、本机按需渠道（暂不进 npm 包与 registry）：
+// ⚠ src/marvis.mjs 是公开源码、随包渠道（0.13.12 起在 package.json 的 files 里）：
+//   只剩它自己的社区 registry 登记待 maintainer 确认域名与 OAuth app id。
 //   文件不存在的机器上整体跳过，不把套件搞红。
 
 import { test } from 'node:test'
@@ -482,7 +483,7 @@ if (!existsSync(MARVIS_URL)) {
   // ── 5. 渠道对象形状（aggregate 的懒加载与卡片依赖）─────────────────────────
 
   test('marvisChannel：id/无粘贴入口/checkin/expired 形状', () => {
-    // 本文件测公开渠道（本机按需、暂不随包）。私有那条在 marvis-private.mjs，id 不同。
+    // 本文件测公开渠道（随包；registry 登记另走一条 PR）。私有那条在 marvis-private.mjs，id 不同。
     assert.equal(marvisChannel.id, 'marvis')
     // 按 codearts 的 marvis 形态：登录只走 QQ/微信，没有粘贴兜底。
     assert.equal(marvisChannel.apiAuth, undefined, '不得保留 apiAuth 粘贴入口')

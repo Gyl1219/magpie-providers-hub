@@ -24,7 +24,7 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 协议细节来自对**公开 Web 端点**的实测观察（请求路径、参数、响应结构），
 不是逆向任何客户端二进制，也不分发任何第三方代码。
 
-随包 13 条渠道的协议来源与推理端点（端点按源码实际，`{…}` 表示运行时拼的基址）：
+随包 14 条渠道的协议来源与推理端点（端点按源码实际，`{…}` 表示运行时拼的基址）：
 
 | 渠道 | 归属 | 登录 | 推理端点 |
 |---|---|---|---|
@@ -36,16 +36,18 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 | `loomy` | 讯飞 Loomy | 微信扫码 / 手机短信 | `loomyad.xunfei.cn/api/v1/chat/completions`（Bearer + token 双头） |
 | `monkeycode` / `monkeycode-intl` | MonkeyCode（国内 / 国际） | CDP 读 HttpOnly cookie / 粘贴 Key + 签名密钥 | `{gateway}/v1/messages`（Anthropic Messages，SSE） |
 | `qiniu` | 七牛云 MaaS | 粘贴 `sk-`（可选 AK/SK 读用量） | `{base}/chat/completions`（OpenAI 兼容，Bearer） |
+| `marvis` | 腾讯 Marvis | QQ / 微信隔离浏览器 OAuth | `yybadaccess.3g.qq.com/v1/chat/completions`（`Ual-Access-*` 头，无签名） |
 | `today` / `today-intl` | Today（国内 / 国际） | 粘贴会话 Cookie | `{apiBase}/v1/messages` + 轮询（**非** OpenAI 兼容，见下） |
 
-本机按需、不随包发布的两条：
+`hub-marvis` 只保留 QQ/微信隔离浏览器 OAuth 与轮换 refresh；
+不包含读取其它进程内存或导入本机登录态的实现。新域名与 OAuth app id 待 maintainer 确认，
+因此它的社区 registry 登记单独一条 PR（渠道本身自 0.13.12 起随包）。
+
+本机按需、不随包发布的一条：
 
 - `hub-baizhi`（百智云）：`ai-models.app.baizhi.cloud/api/anthropic/v1/messages`，
   Anthropic 协议（`x-api-key` + `anthropic-version: 2023-06-01`），由 `src/anthropic-bridge.mjs`
   转成 OpenAI 形态。
-- `hub-marvis`（腾讯 Marvis）：`yybadaccess.3g.qq.com/v1/chat/completions`
-  （`Ual-Access-*` 头，无签名）。只保留 QQ/微信隔离浏览器 OAuth 与轮换 refresh；
-  不包含读取其它进程内存或导入本机登录态的实现。新域名与 OAuth app id 待 maintainer 确认。
 
 各渠道的商标与产品名称归各自权利人所有。本插件只是让用户在 Magpie 里使用
 **自己的账号**访问这些服务 —— 不绕过任何付费墙、不共享任何账号、不代理他人流量。
@@ -61,7 +63,7 @@ TRAE、Cline、Raccoon、MiniMax Code、ZCode、Gemini 等）本插件**不重�
 - **有社区实现、但真机协议坑没修对的**（LobsterAI、超级麦吉、Loomy、AutoClaw 国内/国际）：
   差异是可验证的（凭据导入、三档用量、签到、审计修复项），不是「再写一遍」；
 - **社区至今没有的**（AStudio、Accio、Today 双站、Qiniu、MonkeyCode 双站）；
-  Marvis 已实现但暂列本机按需，待域名与 OAuth app id 单独确认；
+  Marvis 已实现并随包，域名与 OAuth app id 待单独确认（registry 登记另走一条 PR）；
 - **v0.5.0 删掉、后来按 #614 新标准回来的**（AutoClaw、Loomy）—— 删掉的那两条
   （OfficeAce、MiniMax 国际版）**没有回来**，请用社区插件。
 

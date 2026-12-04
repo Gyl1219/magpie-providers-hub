@@ -5,7 +5,7 @@
 //   来自原项目：账号渠道、EAC 授权流程、本地服务与管理界面。
 //   本仓库新增：Magpie 供应商接口、浏览器管理入口、兼容测试。
 //
-// **一个插件，十三条随包供应商**：每个渠道是 magpie 里一条独立供应商
+// **一个插件，十四条随包供应商**：每个渠道是 magpie 里一条独立供应商
 // （`hub-astudio`、`hub-accio`…），各自登录 / 额度 / 开关 / 故障转移。
 // 模型 id 由 magpie 拼成 `hub-astudio/glm-5.3`（渠道前缀不再出现在我们返回的目录里）。
 //
@@ -46,8 +46,9 @@ import { dirname, join } from 'node:path'
 
 /**
  * ⚠️ 这张按需加载表**不决定是否随包**；是否进 npm 包只看 package.json 的 files。
- * 当前 qiniu / loomy / monkeycode 随包；marvis / baizhi / lingxi / doubaowork / dola
- * 不在 files 中。Marvis 暂留本机：新域名与 QQ/微信 app id 待 maintainer 确认。
+ * 当前 qiniu / loomy / monkeycode / marvis 随包；baizhi / lingxi / doubaowork / dola
+ * 不在 files 中。Marvis 虽随包，但新域名与 QQ/微信 app id 待 maintainer 确认，
+ * 所以它的社区 registry 登记单独走一条 PR。
  *
  * 本机源码里有对应文件就正常加载；发布包里没有（package.json 的 files 未列），
  * 这里静默跳过 —— magpie 把每个函数导出都当供应商，未过审的渠道混进发布包
@@ -71,8 +72,8 @@ export const HubMagicrewPlugin = makeHubPlugin(magicrewChannel)
 export const HubMagicrewIntlPlugin = makeHubPlugin(magicrewIntlChannel)
 // 按需渠道：有才导出
 export const HubLingxiPlugin = lazy.lingxi ? makeHubPlugin(lazy.lingxi.lingxiChannel) : undefined
-// 公开 marvis：源码保留、本机按需；新域名与 QQ/微信 app id 待 maintainer 确认，
-// 暂时不进 npm 包、不登记社区 registry（文件不在时导出 undefined）。
+// 公开 marvis：随包发售；新域名与 QQ/微信 app id 待 maintainer 确认，
+// 因此 registry 登记单独一条 PR（文件不在时导出 undefined）。
 export const HubMarvisPlugin = lazy.marvis ? makeHubPlugin(lazy.marvis.marvisChannel) : undefined
 // 私有 marvis：本机薄壳，不随包；同一份实现，只换 id 与显示名
 export const HubMarvisPrivatePlugin = lazy['marvis-private'] ? makeHubPlugin(lazy['marvis-private'].marvisPrivateChannel) : undefined

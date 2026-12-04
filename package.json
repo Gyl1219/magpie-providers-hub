@@ -1,7 +1,7 @@
 {
   "name": "magpie-providers-hub",
-  "version": "0.13.11",
-  "description": "magpie-providers-hub 的第三方 Magpie 适配：十三家供应商（AStudio / Accio / LobsterAI / MagiCrew×2 / AutoClaw×2 / Loomy / MonkeyCode×2 / 七牛云 MaaS / Today×2），各自登录、额度与开关",
+  "version": "0.13.12",
+  "description": "magpie-providers-hub 的第三方 Magpie 适配：十四家供应商（AStudio / Accio / LobsterAI / MagiCrew×2 / AutoClaw×2 / Loomy / MonkeyCode×2 / 七牛云 MaaS / 腾讯 Marvis / Today×2），各自登录、额度与开关",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
@@ -54,6 +54,8 @@
     "src/monkeycode.mjs",
     "src/qiniu.mjs",
     "tests/qiniu.test.mjs",
+    "src/marvis.mjs",
+    "tests/marvis.test.mjs",
     "src/today-shared.mjs",
     "src/today.mjs",
     "src/today-intl.mjs",

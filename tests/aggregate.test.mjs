@@ -27,7 +27,7 @@ const build = async (options = {}, exportName = 'HubAStudioPlugin') => {
 
 test('每个实例只注册自己那一条（随包必备 + 本机按需渠道）', async () => {
   for (const id of ["hub-astudio","hub-accio","hub-lobsterai","hub-magicrew","hub-magicrew-intl","hub-autoclaw","hub-autoclaw-cn"]) assert.ok(PROVIDER_IDS.includes(id), `基础必备渠道缺 ${id}`)
-  // 数量随环境变（本机多出按需渠道）；发布包恒为 SHIPPED_IDS 的 13 条。
+  // 数量随环境变（本机多出按需渠道）；发布包恒为 SHIPPED_IDS 的 14 条。
   assert.equal(PROVIDER_IDS.length, REGISTERED_CHANNELS.length, '每个渠道一个供应商')
   assert.equal(new Set(PROVIDER_IDS).size, PROVIDER_IDS.length, '供应商 id 必须唯一')
   for (const id of PROVIDER_IDS) assert.match(id, /^hub-[a-z0-9-]+$/, `供应商 id 必须是 ASCII：${id}`)

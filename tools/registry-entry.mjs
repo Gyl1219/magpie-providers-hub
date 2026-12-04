@@ -23,7 +23,7 @@ const root = join(here, '..')
 export const ZH_LIMIT = 700
 
 /**
- * 随包发售的十三条渠道 —— 顺序即展示顺序，跟 index.mjs 的加载顺序一致。
+ * 随包发售的十四条渠道 —— 顺序即展示顺序，跟 index.mjs 的加载顺序一致。
  * 这张表是「发布包 files 列出的 src/*.mjs」的函数，不是手抄清单：
  * 一旦 files 里多/少一个渠道文件，assertShippedIds() 会报错。
  */
@@ -39,6 +39,7 @@ export const SHIPPED_IDS = Object.freeze([
   'hub-monkeycode',
   'hub-monkeycode-intl',
   'hub-qiniu',
+  'hub-marvis',
   'hub-today',
   'hub-today-intl',
 ])
@@ -47,14 +48,14 @@ export const SHIPPED_IDS = Object.freeze([
 export const PRIVATE_IDS = Object.freeze([])
 
 /** 源码里有、本机注册（PROVIDER_IDS 里有）但不进包也不登记的渠道。 */
-export const UNREGISTERED_IDS = Object.freeze(['hub-baizhi', 'hub-marvis'])
+export const UNREGISTERED_IDS = Object.freeze(['hub-baizhi'])
 
 /** 源码里有、连注册点都没接回的渠道（PROVIDER_IDS 里没有，magpie 看不到）。 */
 export const NOT_WIRED_IDS = Object.freeze(['hub-qwenwork-intl'])
 
 export const SUMMARY = Object.freeze({
-  zh: "十三条供应商一起装：AStudio（讯飞）、Accio（阿里）、LobsterAI（有道龙虾）、超级麦吉 MagiCrew（国内+国际）、AutoClaw（国内+国际）、Loomy（讯飞）、MonkeyCode（国内+国际）、七牛云 MaaS、Today（国内+国际）。一渠道一供应商（hub-渠道），各自登录、额度、开关与故障转移。AStudio：星火与 DeepSeek，签到送积分；独立 astudio 插件走 Responses，共用积分池。Accio：15 模型按倍率计费。LobsterAI：DeepSeek/GLM/Kimi，可看图。MagiCrew：积分按到期日分档。AutoClaw：读桌面登录态或贴 token；导入会轮换一次性 refresh_token，桌面客户端会被登出、需重登；不支持网页 OAuth 与短信（用 opencode-autoclaw-auth）；共用同一积分。Loomy：微信扫码或短信；opencode-loomy-auth 只有短信与粘贴 session；共用同一积分。MonkeyCode：登录换 Key，三档额度。七牛云：sk- API Key 调模型，AK/SK 仅用于只读用量。Today：贴会话 Cookie；请求留在你的 Today 主对话，也可能被记进记忆；不支持工具调用，同账号串行；国际站上游有邮箱验证码，本插件尚未实现，仍只用 Cookie。第三方适配 iJetLi/dsh-providers-hub（MIT）。",
-  en: "Thirteen providers in one install: AStudio, Accio, LobsterAI, MagiCrew (CN + Intl), AutoClaw (Intl + CN), Loomy, MonkeyCode (CN + Intl), Qiniu MaaS and Today (CN + Intl). One provider per channel (hub-<channel>): each has its own sign-in, metering, on/off switch and failover. AStudio: Spark + DeepSeek with daily check-in credits; the standalone astudio plugin uses Responses; both draw on one points pool. Accio: 15 models priced by multiplier. LobsterAI: DeepSeek/GLM/Kimi, image input. MagiCrew: credit packs banded by expiry. AutoClaw: reads the desktop app login or takes a pasted token; importing rotates the one-time refresh token and signs the AutoClaw desktop app out; web OAuth and SMS are not supported here (use opencode-autoclaw-auth), and both read one account's balance. Loomy: WeChat QR or SMS; opencode-loomy-auth has SMS and pasted session only; both read one balance. MonkeyCode: sign-in swaps the key, three quota tiers. Qiniu MaaS: sk- API key for inference; optional AK/SK is used only for read-only usage. Today: paste a session cookie; requests remain in your Today main conversation and may be saved to memory; no tool calls, one account serializes model switching and replies. The international site offers email OTP upstream, but this plugin does not implement it and uses cookies only. Third-party adapter of iJetLi/dsh-providers-hub (MIT); no DSH needed at runtime.",
+  zh: "十四条供应商一起装：AStudio（讯飞）、Accio（阿里）、LobsterAI（有道龙虾）、超级麦吉 MagiCrew（国内+国际）、AutoClaw（国内+国际）、Loomy（讯飞）、MonkeyCode（国内+国际）、七牛云 MaaS、腾讯 Marvis、Today（国内+国际）。一渠道一供应商（hub-渠道），各自登录、额度、开关与故障转移。AStudio：星火与 DeepSeek，签到送积分；独立 astudio 插件走 Responses，共用积分池。Accio：15 模型按倍率计费。LobsterAI：DeepSeek/GLM/Kimi，可看图。MagiCrew：积分按到期日分档。AutoClaw：读桌面登录态或贴 token；导入会轮换一次性 refresh_token，桌面客户端会被登出、需重登；不支持网页 OAuth 与短信（用 opencode-autoclaw-auth）；共用同一积分。Loomy：微信扫码或短信；opencode-loomy-auth 只有短信与粘贴 session；共用同一积分。MonkeyCode：登录换 Key，三档额度。七牛云：sk- API Key 调模型，AK/SK 仅用于只读用量。Marvis：QQ / 微信在隔离浏览器里 OAuth，不读进程内存、不导入登录态；无签到端点。Today：贴会话 Cookie；请求留在你的 Today 主对话，也可能被记进记忆；不支持工具调用，同账号串行；国际站上游有邮箱验证码，本插件尚未实现，仍只用 Cookie。第三方适配 iJetLi/dsh-providers-hub（MIT）。",
+  en: "Fourteen providers in one install: AStudio, Accio, LobsterAI, MagiCrew (CN + Intl), AutoClaw (Intl + CN), Loomy, MonkeyCode (CN + Intl), Qiniu MaaS, Tencent Marvis, Today (CN + Intl). One provider per channel (hub-<channel>): own sign-in, metering, switch and failover. AStudio: Spark + DeepSeek, daily check-in points; the standalone astudio plugin uses Responses, same points pool. Accio: 15 models billed by multiplier. LobsterAI: DeepSeek/GLM/Kimi, image input. MagiCrew: points banded by expiry. AutoClaw: reads the desktop login or a pasted token; import rotates the one-time refresh token and signs the desktop app out; no web OAuth or SMS here (use opencode-autoclaw-auth); one balance. Loomy: WeChat QR or SMS; opencode-loomy-auth has SMS and pasted session only; one balance. MonkeyCode: sign-in swaps the key, three quota tiers. Qiniu MaaS: sk- API key for inference, optional AK/SK for read-only usage. Marvis: QQ / WeChat OAuth in an isolated browser profile; no process-memory reading, no import of stored sign-in; no check-in endpoint. Today: paste a session cookie; requests stay in your Today main conversation and may be saved to memory; no tool calls, one account serialized. Intl site has email OTP upstream, unimplemented here: cookie only. Third-party adapter of iJetLi/dsh-providers-hub (MIT); no DSH needed at runtime.",
 })
 
 /** 按 package.json 的 files 推出「实际会进包的渠道 id」（含多站点渠道的拆分）。 */
@@ -91,7 +92,7 @@ function readPackage() {
   return JSON.parse(readFileSync(path, 'utf8'))
 }
 
-/** 数量断言：发布包必须是 13 条，且私有/本地渠道不在其中。 */
+/** 数量断言：发布包必须是 14 条，且私有/本地渠道不在其中。 */
 export function assertShippedIds(ids = shippedIdsFromPackage()) {
   const problems = []
   if (ids.length !== SHIPPED_IDS.length) {
@@ -130,10 +131,10 @@ export function assertSummary(summary = SUMMARY) {
 }
 
 /** 摘要第一句的固定开头（REGISTRY_PR.md 的检查从这里取，不再各写一份）。 */
-export const ZH_HEAD = '十三条供应商一起装'
+export const ZH_HEAD = '十四条供应商一起装'
 /** 总览句里必须出现的渠道名（多站点渠道按显示名检查一次）。 */
 const OVERVIEW_NAMES = Object.freeze([
-  'AStudio', 'Accio', 'LobsterAI', 'MagiCrew', 'AutoClaw', 'Loomy', 'MonkeyCode', '七牛云', 'Today',
+  'AStudio', 'Accio', 'LobsterAI', 'MagiCrew', 'AutoClaw', 'Loomy', 'MonkeyCode', '七牛云', 'Marvis', 'Today',
 ])
 
 /** registry.json 条目（可直接粘）。 */
