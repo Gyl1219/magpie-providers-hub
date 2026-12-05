@@ -30,6 +30,7 @@ const {
   qiniuSortModelIds,
   qiniuSignToken,
   qiniuShanghaiDay,
+  qiniuShanghaiWeekStart,
   qiniuRfc3339,
   qiniuTokenFactor,
   qiniuSumUsage,
@@ -483,32 +484,20 @@ test('用量：AK/SK 被拒（401）→ 卡片上说清原因，且不画假进�
 })
 
 
-// ── 订阅积分口径（企业订阅：积分 = token × 刊例价系数）──────────────────
+// ── 订阅积分口径（官方 /v1/subscription/usage 同源；fee 折算只作兜底）──────
 
-const MARKET = {
-  status: true,
-  data: [{
-    id: 'deepseek/deepseek-v4.1-flash',
-    pricing_rules_v2: [{
-      details_v2: {
-        output_peak: { unit_name: 'token', unit_size: 1000, unit_price: 0.008 },
-        ncache_peak: { unit_name: 'token', unit_size: 1000, unit_price: 0.002 },
-      },
-    }],
-  }],
-}
-const costPayload = (apiKey, name, outputK, ncacheK) => ({
+const costPayload = (apiKey, name, totalFee, outputK, ncacheK) => ({
   status: true,
   data: {
     timezone: 'Asia/Shanghai',
     api_keys: [{
       api_key: apiKey,
       name,
-      total_fee: 0.01,
+      total_fee: totalFee,
       models: [{
         model_id: 'deepseek/deepseek-v4.1-flash',
         items: [
-          { key: 'output_peak', usage: { count: outputK, unit: 'k/tokens' }, fee: 0 },
+          { key: 'output_peak', usage: { count: outputK, unit: 'k/tokens' }, fee: totalFee },
           { key: 'ncache_peak', usage: { count: ncacheK, unit: 'k/tokens' }, fee: 0 },
         ],
       }],
@@ -516,44 +505,110 @@ const costPayload = (apiKey, name, outputK, ncacheK) => ({
   },
 })
 
-test('积分：订阅 key 出「今日已用 + 月度已用/2000 万」，积分按刊例价系数折算', async () => {
-  const key = 'sk-abcdefghij4a02'
+// /v1/subscription/usage 真机响应裁剪（2026-12-06）：
+// 数字与控制台「本周 1133 万 / 剩余 867 万 / 23h 后重置」一致
+const SUB_USAGE_OK = {
+  status: true,
+  data: [{
+    subscription: {
+      is_active: true,
+      credit_limit_per_week: 20000000,
+      credit_limit_per_month: 49500000,
+    },
+    usage_week: {
+      window_start: '2026-11-30T00:00:00+08:00',
+      window_end: '2026-12-07T00:00:00+08:00',
+      consumed_credits: 11331383,
+      limit_credits: 20000000,
+      remaining_credits: 8668617,
+    },
+    usage_month: {
+      window_start: '2026-12-03T00:00:00+08:00',
+      window_end: '2027-01-03T00:00:00+08:00',
+      consumed_credits: 11331383,
+      limit_credits: 49500000,
+      remaining_credits: 38168617,
+    },
+  }],
+}
+
+test('积分：订阅生效 → 官方订阅额度端点直接出周/月窗口（与控制台同源，零折算）', async () => {
   const stub = stubFetch([
-    { match: '/v1/market/models', respond: () => json(MARKET) },
-    { match: 'cost?type=day', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 0.02, 0.06)) },
-    { match: 'cost?type=month', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 100, 0)) },
+    { match: '/v1/subscription/usage', respond: () => json(SUB_USAGE_OK) },
   ])
   try {
-    const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
     assert.equal(rows.length, 2)
-    // 今日：20 token × ¥0.008/千 + 60 token × ¥0.002/千 → 40 + 30 = 70 积分，80 token
-    assert.equal(rows[0].name, '今日已用')
-    assert.equal(rows[0].display, '今日 70 积分（80 token）')
-    assert.equal(rows[0].used, undefined, '今日窗口不出百分比')
-    // 本月：10 万 token 全走 output_peak → 20 万积分 / 2000 万 = 1%
+    assert.equal(rows[0].name, '周度积分')
+    assert.equal(rows[0].limit, 20000000)
+    assert.equal(rows[0].amount, 11331383, 'consumed_credits 原样透传，不折算')
+    assert.equal(rows[0].used, 56.656915)
+    assert.equal(rows[0].display, '本周已用 1133 万 / 共 2000 万 积分（56.7%），剩余 867 万')
+    // 重置点 = 服务端给的 window_end（下周一 0 点，北京时间），不是自己算的
+    assert.equal(rows[0].resetsAt, new Date(Date.parse('2026-12-07T00:00:00+08:00')).toISOString())
     assert.equal(rows[1].name, '月度积分')
-    assert.equal(rows[1].limit, 20000000)
-    assert.equal(rows[1].used, 1)
-    assert.equal(rows[1].amount, 200000)
-    assert.equal(rows[1].display, '本月已用 20 万 / 共 2000 万 积分（1.0%），剩余 1980 万')
-    assert.equal(typeof rows[1].resetsAt, 'string', '重置点靠 resetsAt 表达')
+    assert.equal(rows[1].limit, 49500000)
+    assert.equal(rows[1].used, 22.891683)
+    assert.equal(rows[1].display, '月度已用 1133 万 / 共 4950 万 积分（22.9%），剩余 3817 万')
+    // 订阅路径不碰 cost 接口（fee 折算对不平：闲时倍率在服务端）
+    assert.equal(stub.calls.some((c) => c.url.includes('/v3/stat/usage/apikey/cost')), false)
   } finally {
     stub.restore()
   }
 })
 
-test('积分：非订阅 key 只报「本月已用」，不套 2000 万额度', async () => {
-  const key = 'sk-abcdefghij9999'
+test('积分：无生效订阅 → 退回 fee 折算的「本周已用」（不编额度）', async () => {
   const stub = stubFetch([
-    { match: '/v1/market/models', respond: () => json(MARKET) },
-    { match: 'cost?type=day', respond: () => json(costPayload('sk-abcd*****9999', 'pay-as-you-go', 0, 0)) },
-    { match: 'cost?type=month', respond: () => json(costPayload('sk-abcd*****9999', 'pay-as-you-go', 1, 0)) },
+    { match: '/v1/subscription/usage', respond: () => json({ status: true, data: [] }) },
+    { match: 'cost?type=day', respond: () => json(costPayload('sk-abcd*****9999', 'pay-as-you-go', 0.00028, 0.02, 0.06)) },
+    { match: 'cost?type=week', respond: () => json(costPayload('sk-abcd*****9999', 'pay-as-you-go', 0.008, 1, 0)) },
   ])
   try {
-    const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
-    assert.equal(rows[1].name, '本月已用')
-    assert.equal(rows[1].limit, undefined, '非订阅 key 不编额度')
-    assert.match(rows[1].display, /^本月 2000 积分/)
+    const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.equal(rows.length, 2)
+    assert.equal(rows[0].name, '今日已用')
+    assert.equal(rows[0].display, '今日 70 积分（80 token）')
+    assert.equal(rows[1].name, '本周已用')
+    assert.equal(rows[1].limit, undefined, '没订阅就没额度，不能拿 2000 万编百分比')
+    assert.match(rows[1].display, /^本周 2000 积分/)
+    assert.equal(rows[1].resetsAt, new Date(qiniuShanghaiWeekStart() + 7 * 86400000).toISOString())
+  } finally {
+    stub.restore()
+  }
+})
+
+test('积分：订阅端点失败但手填 qiniuPlanPoints → fee 折算出周度百分比', async () => {
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json({ status: false, error: 'boom' }) },
+    { match: 'cost?type=day', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 0.00028, 0.02, 0.06)) },
+    { match: 'cost?type=week', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 0.8, 100, 0)) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage(
+      CRED,
+      { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuPlanPoints: 20000000 } },
+    )
+    assert.equal(rows[1].name, '周度积分')
+    assert.equal(rows[1].limit, 20000000)
+    assert.equal(rows[1].amount, 200000)
+    assert.equal(rows[1].used, 1)
+    assert.equal(rows[1].display, '本周已用 20 万 / 共 2000 万 积分（1.0%），剩余 1980 万')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('积分：兜底口径 total_fee 缺失 → 逐项 fee 累加（同口径）', async () => {
+  const payload = costPayload('sk-abcd*****4a02', 'default-plan', 0.00028, 0.02, 0.06)
+  delete payload.data.api_keys[0].total_fee
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json({ status: false, error: 'boom' }) },
+    { match: 'cost?type=day', respond: () => json(payload) },
+    { match: 'cost?type=week', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 0.8, 100, 0)) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.match(rows[0].display, /^今日 70 积分/, '逐项 fee 累加与 total_fee 同口径')
   } finally {
     stub.restore()
   }
@@ -570,17 +625,17 @@ test('积分：qiniuPlanPoints 显式设 0 → 退回旧的 token 档位逻辑',
     )
     assert.equal(rows.length, 1)
     assert.match(rows[0].display, /今日已用 1000/)
-    assert.equal(stub.calls[0].url.includes('/v1/market/models'), false, '不查价目表')
+    assert.equal(stub.calls[0].url.includes('/v1/subscription/usage'), false, '显式 0 = 跳过积分口径')
   } finally {
     stub.restore()
   }
 })
 
-test('积分：cost 接口挂了 → 说清原因，不抛、不出假百分比', async () => {
+test('积分：订阅端点和 cost 接口都挂了 → 说清原因，不抛、不出假百分比', async () => {
   const stub = stubFetch([
-    { match: '/v1/market/models', respond: () => json(MARKET) },
+    { match: '/v1/subscription/usage', respond: () => json({ status: false, error: 'boom' }) },
     { match: 'cost?type=day', respond: () => json({ status: false, error: 'boom' }) },
-    { match: 'cost?type=month', respond: () => json({ status: false, error: 'boom' }) },
+    { match: 'cost?type=week', respond: () => json({ status: false, error: 'boom' }) },
   ])
   try {
     const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
@@ -590,6 +645,16 @@ test('积分：cost 接口挂了 → 说清原因，不抛、不出假百分比'
   } finally {
     stub.restore()
   }
+})
+
+test('积分：周窗口 = 北京时间本周一 0 点起（cost 接口 type=week 同口径）', () => {
+  // 2026-12-06 是周日：本周一 = 2026-11-30，下周一（重置点）= 2026-12-07
+  const now = Date.parse('2026-12-06T23:00:00+08:00')
+  assert.equal(new Date(qiniuShanghaiWeekStart(now)).toISOString(), '2026-11-29T16:00:00.000Z')
+  assert.equal(new Date(qiniuShanghaiWeekStart(now, 1)).toISOString(), '2026-12-06T16:00:00.000Z')
+  // 周一当天：本周一就是当天 0 点
+  const monday = Date.parse('2026-12-07T10:00:00+08:00')
+  assert.equal(new Date(qiniuShanghaiWeekStart(monday)).toISOString(), '2026-12-06T16:00:00.000Z')
 })
 
 // ── 签到 ──────────────────────────────────────────────────────────────
