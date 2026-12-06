@@ -360,9 +360,13 @@ export async function waitForCreds(session, hostFragment, opts = {}) {
     const { waitForCreds: bidiWait } = await import('./magicrew-bidi.mjs')
     return bidiWait(session, hostFragment, opts)
   }
-  const { timeout = 300_000, interval = 1500, baseline = null } = opts
+  const { timeout = 300_000, interval = 1500, baseline = null, pollExtra = null } = opts
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
+    // 额外的凭据来源（handoff：从用户日常 Firefox profile 的 localStorage 读）
+    if (typeof pollExtra === 'function') {
+      try { const extra = await pollExtra(); if (extra) return extra } catch { /* 下一轮 */ }
+    }
     try {
       const raw = await evaluate(session.port, hostFragment, READ_CREDS)
       if (raw) {

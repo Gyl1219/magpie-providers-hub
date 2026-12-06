@@ -32,6 +32,7 @@ import { join } from 'node:path'
 import { assignExpiryBands, debugLog } from './shared.mjs'
 import { isTrustedLoopbackRequest } from './login-security.mjs'
 import { browserSelectOptions } from './browser-registry.mjs'
+import { readCredsFromFirefoxProfile } from './firefox-profile-creds.mjs'
 
 const REQUEST_TIMEOUT_MS = 30_000
 /** api_key 只活 2 小时，提前 10 分钟续。 */
@@ -597,7 +598,7 @@ $('google-handoff').addEventListener('click', async () => {
   try {
     const r = await post('/api/google-handoff')
     if (!r.ok) throw new Error(r.message || '交接失败')
-    err('已用日常浏览器打开登录页 —— 完成后回到弹出浏览器窗口会自动接上')
+    err('已用你选定的浏览器打开登录页 —— 登录完成后会自动读取该浏览器的登录态并接上（请稍等）')
   } catch (e) { err(e.message); $('google-handoff').disabled = false }
 })
 $('go').addEventListener('click', async () => {
@@ -655,10 +656,9 @@ $('go-jwt').addEventListener('click', async () => {
       res.end(JSON.stringify(data))
     }
 
-    // ① 开窗后会话挂在这：Google 交接（②）靠它把 defaultProfileBound 落上去。
-    //    closeSession 在 settle 前把 session 关了再删 profile，关之前就是这个引用。
+    // ① 开窗后会话挂在这：Google 交接（②）靠它把 handoffRequested 落上去，
+    //    登录流程的 waitForCreds 据此开始从用户日常 FF profile 读登录态。
     let activeBrowserSession
-    const markDefaultBound = () => { if (activeBrowserSession) activeBrowserSession.defaultProfileBound = true }
 
     // ⚠ 先声明再在 listen 决议后赋值（同 astudio）：handler 要读它做同源校验。
     let port = 0
@@ -735,7 +735,17 @@ $('go-jwt').addEventListener('click', async () => {
             const hostFragment = new URL(site.web).hostname.replace(/^www\./, '')
             // ② 发生过（走用户日常浏览器）：关窗时不删默认 profile
             //     （同一份 window 引用，只挂到另一张 profile 上）
-            const creds = await waitForCreds(session, hostFragment, { timeout: 300_000 })
+            // ⚠ handoff 后除了 ① 窗口自己的 localStorage，还读**用户日常 Firefox
+            //   profile 的 localStorage**（不同 profile 不共享 cookie/localStorage，
+            //   用户在自己的 FF 里登录后只能从磁盘读）。见 firefox-profile-creds.mjs。
+            const siteHostname = new URL(site.web).hostname
+            const creds = await waitForCreds(session, hostFragment, {
+              timeout: 300_000,
+              pollExtra: async () => {
+                if (!activeBrowserSession?.handoffRequested) return null
+                return await readCredsFromFirefoxProfile(siteHostname)
+              },
+            })
             if (!creds) throw new Error('浏览器登录超时（5 分钟内未检测到登录完成）')
             const { jwt, org, name } = creds
             // 用读到的 JWT 签发 api_key
@@ -758,16 +768,20 @@ $('go-jwt').addEventListener('click', async () => {
         }
         if (pathname === '/api/google-handoff') {
           // ②：用**上面选定的**那个浏览器（用户 12-04 要求，不再走系统默认顺序）
-          // 跳 Google 那一跳（见 magicrew-browser 文件头）。只能在 ① 已经开窗时触发：
-          // 同一张登录页 URL，用选定的浏览器完成 Google —— 完成后 302 回站点，
-          // CDP/BiDi 读 ① 的 profile 就够。
+          // 打开同一张登录页，用户在这个日常 profile 里完成 Google 登录。
+          // 登录态落在这个 profile 的 localStorage；插件会从磁盘只读读取
+          // （firefox-profile-creds.mjs）——不同浏览器 profile 之间 cookie/localStorage 不共享。
           if (!activeBrowserSession) {
             return sendJson(res, 200, { ok: false, message: '请先点上面任一浏览器按钮把登录窗口拉起，再点这个按钮' })
           }
           const { openInDefaultBrowser } = await import('./magicrew-browser.mjs')
-          const target = openInDefaultBrowser(`${site.web}/login`, activeBrowserSession, activeBrowserSession.browserPath)
+          // ⚠ 不传 session：handoff 打开的是**另一个**日常 profile 浏览器进程，
+          //   插件自己的临时窗口并不拥有用户默认 profile —— 不能打 defaultProfileBound
+          //   （否则 closeSession 会跳过收尾，留下一个多余 FF 窗口）。
+          const target = openInDefaultBrowser(`${site.web}/login`, null, activeBrowserSession.browserPath)
           if (!target) return sendJson(res, 200, { ok: false, message: '选定的浏览器不可用，没法走 Google 交接 —— 换其它登录方式' })
-          markDefaultBound()
+          // 开启磁盘凭据轮询：用户在日常浏览器登录完成后，从它的 FF profile 读登录态
+          activeBrowserSession.handoffRequested = true
           return sendJson(res, 200, { ok: true, exe: target.exe })
         }
         sendJson(res, 404, { ok: false, message: 'not found' })

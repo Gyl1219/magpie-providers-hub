@@ -79,7 +79,9 @@
     "src/coze/usage.mjs",
     "tests/coze.test.mjs",
     "LICENSES/magpie-coze-home-MIT.txt",
-    "LICENSES/opencode-qiniu-auth-MIT.txt"
+    "LICENSES/opencode-qiniu-auth-MIT.txt",
+    "src/firefox-profile-creds.mjs",
+    "tests/firefox-profile-creds.test.mjs"
   ],
   "keywords": [
     "magpie",

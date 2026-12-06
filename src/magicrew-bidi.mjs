@@ -347,9 +347,13 @@ const READ_CREDS = `(() => {
  * @param {object} session  launchFirefoxBrowser 的返回值
  * @param {string} hostFragment  登录页 URL 里应包含的片段（用于挑 tab，与 CDP 通路同口径）
  */
-export async function waitForCreds(session, hostFragment, { timeout = 300_000, interval = 1500, baseline = null } = {}) {
+export async function waitForCreds(session, hostFragment, { timeout = 300_000, interval = 1500, baseline = null, pollExtra = null } = {}) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
+    // 额外的凭据来源（handoff：从用户日常 Firefox profile 的 localStorage 读）
+    if (typeof pollExtra === 'function') {
+      try { const extra = await pollExtra(); if (extra) return extra } catch { /* 下一轮 */ }
+    }
     try {
       const raw = await evaluate(session, READ_CREDS, hostFragment)
       if (raw) {
