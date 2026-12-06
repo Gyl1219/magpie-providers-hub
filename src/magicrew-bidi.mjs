@@ -282,7 +282,13 @@ async function evaluate(session, expression, hostFragment) {
   return ''
 }
 
-/** 从页面 localStorage 取 jwt + 组织码 + 显示名（一次求值）。 */
+/** 从页面 localStorage 取 jwt + 组织码 + 显示名（一次求值）。
+ *
+ * ⚠ 2026-12-07：letsmagic 前端换成 "Lighthouse Engine" 新架构后，登录态从
+ *    `MAGIC:user:authorization` 改存 **`user:authorization`**（值仍是 `{key,value}`
+ *    对象；同套还有 `user:organizationCode` / `user:userInfo`）。两套 key 都认，
+ *    兼容旧版页面（magicrew.ai 国际站可能还是旧前端）。
+ */
 const READ_CREDS = `(() => {
   const raw = (k) => { try { return localStorage.getItem(k) || "" } catch { return "" } }
   const pick = (k) => {
@@ -293,10 +299,12 @@ const READ_CREDS = `(() => {
   const obj = (k) => {
     try { const o = JSON.parse(raw(k)); return (o && typeof o === "object" ? (o.value ?? o) : null) || null } catch { return null }
   }
-  const jwt = pick("MAGIC:user:authorization")
-  const org = pick("MAGIC:user:organizationCode")
+  const pickAny = (...keys) => { for (const k of keys) { const v = pick(k); if (v) return v } return "" }
+  const objAny = (...keys) => { for (const k of keys) { const v = obj(k); if (v) return v } return null }
+  const jwt = pickAny("MAGIC:user:authorization", "user:authorization")
+  const org = pickAny("MAGIC:user:organizationCode", "user:organizationCode")
   if (!jwt || !jwt.startsWith("eyJ") || !org) return ""
-  const ui = obj("MAGIC:user:userInfo") || {}
+  const ui = objAny("MAGIC:user:userInfo", "user:userInfo") || {}
   const name = String(ui.phone || ui.email || ui.nickname || ui.real_name || "")
   return JSON.stringify({ jwt, org, name })
 })()`

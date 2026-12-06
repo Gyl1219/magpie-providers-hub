@@ -137,3 +137,14 @@ test('载体页渲染：CDP/BiDi 分栏 + 全量按钮 + 置灰 + NetworkError �
   assert.match(src, /NetworkError/, 'fetch 失败应给出明确提示（旧页面/服务已退出）')
   assert.match(src, /exePath: which/, '应把选中的浏览器 id 发给后端')
 })
+
+test('登录凭据读取兼容新旧两套 localStorage key（2026-12-07 letsmagic 换 Lighthouse 前端）', async () => {
+  const fs = await import('node:fs')
+  for (const rel of ['../src/magicrew-browser.mjs', '../src/magicrew-bidi.mjs']) {
+    const src = fs.readFileSync(new URL(rel, import.meta.url), 'utf8')
+    assert.match(src, /MAGIC:user:authorization/, `${rel}: 应保留旧 key`)
+    assert.match(src, /user:authorization/, `${rel}: 应支持新 key`)
+    assert.match(src, /MAGIC:user:organizationCode/, `${rel}: 应保留旧组织码 key`)
+    assert.match(src, /user:organizationCode/, `${rel}: 应支持新组织码 key`)
+  }
+})
