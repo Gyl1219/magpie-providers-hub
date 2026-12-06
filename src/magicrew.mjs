@@ -533,7 +533,7 @@ function renderLoginPage() {
   ${bidiCards}
 </div>
 ${customCard}
-<div class="hint">选一个浏览器 → 弹出窗口 → 在里面用微信 / 手机号 / 邮箱 / 飞书登录 → 自动接上，无需回来点任何按钮。Firefox 走 WebDriver BiDi 通路，Chrome / Edge / Brave 走 CDP。<br>选 <b>Google</b> 登录时：请点下面第二个按钮，而不是在弹出的窗口里点你的 Google 账号 —— 插件自己那个窗口里的 Google 会被 Google 拒（「此浏览器或应用可能不安全」）。</div>
+<div class="hint">选一个浏览器 → 弹出窗口 → 在里面用微信 / 手机号 / 邮箱 / 飞书登录 → 自动接上，无需回来点任何按钮。Firefox 走 WebDriver BiDi 通路，Chrome / Edge / Brave 走 CDP。<br>若 10 秒内没看到新窗口，请检查任务栏（窗口可能在后面或被最小化），或换另一个浏览器试试。<br>选 <b>Google</b> 登录时：请点下面第二个按钮，而不是在弹出的窗口里点你的 Google 账号 —— 插件自己那个窗口里的 Google 会被 Google 拒（「此浏览器或应用可能不安全」）。</div>
 <button id="google-handoff">①′ 用上面选定的浏览器走 Google 登录</button>
 <div class="hint">会把你上面选定的那个浏览器（你自己的日常实例，不是插件这个窗口）打开到同一张登录页完成 Google 登录 → 完成后插件窗口自动接上。两只窗口就是同一张登录页，不要关第二个窗口。</div>
 <div class="err" id="err"></div>

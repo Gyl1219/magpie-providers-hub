@@ -167,6 +167,12 @@ export async function launchBrowser(exePath, url) {
   //   要用**上面选定的**那个浏览器，而不是系统默认顺序（用户 12-04 指明）。
   session.browserPath = browser.path
   session.browserLabel = browser.label
+  // 把刚拉起的窗口带到前台（用户反馈"真在拉起但看不到窗口"；窗口可能在后面/最小化）
+  try {
+    const { bringToFront } = await import('./magicrew-bidi.mjs')
+    const imageName = String(browser.path || '').split(/[\\/]/).pop() || 'firefox.exe'
+    void bringToFront(session.dir, imageName).catch?.(() => {})
+  } catch { /* ignore */ }
   return session
 }
 

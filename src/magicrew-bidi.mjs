@@ -247,6 +247,39 @@ export async function launchFirefoxBrowser(url, exePath) {
 }
 
 /**
+ * 把本实例的浏览器窗口带到前台（仅 Windows；找不到就静默放弃）。
+ * @param {string} profileDir 本实例的一次性 profile（命令行匹配用）
+ * @param {string} imageName  映像名
+ */
+export async function bringToFront(profileDir, imageName = 'firefox.exe', timeoutMs = 15_000) {
+  if (process.platform !== 'win32' || !profileDir) return false
+  const ps = `$d='${String(profileDir).replace(/'/g, "''")}';` +
+    `Add-Type -Namespace Win -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);' -ErrorAction SilentlyContinue;` +
+    `$found=$false;` +
+    `foreach ($pr in (Get-CimInstance Win32_Process | Where-Object { $_.Name -eq '${imageName.replace(/'/g, "''")}' -and $_.CommandLine -like ('*' + $d + '*') })) {` +
+    `  $p = Get-Process -Id $pr.ProcessId -ErrorAction SilentlyContinue;` +
+    `  if ($p -and $p.MainWindowHandle -ne 0) { [Win.U]::ShowWindow($p.MainWindowHandle, 9) | Out-Null; [Win.U]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; $found=$true; break }` +
+    `}; if ($found) { 'FRONTED' } else { 'NO-WINDOW' }`
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const out = await new Promise((resolve) => {
+      let buf = ''
+      try {
+        const k = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps],
+          { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+        k.stdout?.on('data', (b) => { buf += b.toString() })
+        k.on('exit', () => resolve(buf))
+        k.on('error', () => resolve(''))
+        setTimeout(() => { try { k.kill() } catch { /* ignore */ } ; resolve(buf) }, 10_000)
+      } catch { resolve('') }
+    })
+    if (/FRONTED/.test(out)) return true
+    await new Promise((r) => setTimeout(r, 800))
+  }
+  return false
+}
+
+/**
  * 在页面上下文里读一次 localStorage（返回字符串）。
  * ⚠ BiDi 的返回形状是 `{ type, result: { type, value } }` —— 值在 **result.value**。
  *
