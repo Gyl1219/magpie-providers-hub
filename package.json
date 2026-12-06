@@ -81,7 +81,9 @@
     "LICENSES/magpie-coze-home-MIT.txt",
     "LICENSES/opencode-qiniu-auth-MIT.txt",
     "src/firefox-profile-creds.mjs",
-    "tests/firefox-profile-creds.test.mjs"
+    "tests/firefox-profile-creds.test.mjs",
+    "src/chromium-profile-creds.mjs",
+    "tests/chromium-profile-creds.test.mjs"
   ],
   "keywords": [
     "magpie",

@@ -536,7 +536,9 @@ function renderLoginPage() {
 ${customCard}
 <div class="hint">选一个浏览器 → 弹出窗口 → 在里面用微信 / 手机号 / 邮箱 / 飞书登录 → 自动接上，无需回来点任何按钮。Firefox 走 WebDriver BiDi 通路，Chrome / Edge / Brave 走 CDP。<br>若 10 秒内没看到新窗口，请检查任务栏（窗口可能在后面或被最小化），或换另一个浏览器试试。<br>选 <b>Google</b> 登录时：请点下面第二个按钮，而不是在弹出的窗口里点你的 Google 账号 —— 插件自己那个窗口里的 Google 会被 Google 拒（「此浏览器或应用可能不安全」）。</div>
 <button id="google-handoff">①′ 用上面选定的浏览器走 Google 登录</button>
-<div class="hint">会把你上面选定的那个浏览器（你自己的日常实例，不是插件这个窗口）打开到同一张登录页完成 Google 登录 → 完成后插件窗口自动接上。两只窗口就是同一张登录页，不要关第二个窗口。</div>
+<div class="hint">只把你上面选定的那个浏览器（你自己的日常实例，不是插件这个窗口）打开到同一张登录页完成 Google 登录。它不会读取任何登录态；登录完成后请点下面的 ①″。</div>
+<button id="profile-login">①″ 读取我日常浏览器的登录态（不打开新窗口）</button>
+<div class="hint">只读本机浏览器 profile 里 ${site.web} 的 localStorage（Firefox / Edge / Chrome 均可，不上传）。适合你已经在日常浏览器里登录过的情况——点了直接接上，连插件窗口都不用开。</div>
 <div class="err" id="err"></div>
 
 <div class="sep">或</div>
@@ -598,8 +600,18 @@ $('google-handoff').addEventListener('click', async () => {
   try {
     const r = await post('/api/google-handoff')
     if (!r.ok) throw new Error(r.message || '交接失败')
-    err('已用你选定的浏览器打开登录页 —— 登录完成后会自动读取该浏览器的登录态并接上（请稍等）')
+    err('已用你选定的浏览器打开登录页 —— 完成登录后点「①″ 读取我日常浏览器的登录态」')
+    $('google-handoff').disabled = false
   } catch (e) { err(e.message); $('google-handoff').disabled = false }
+})
+$('profile-login').addEventListener('click', async () => {
+  $('profile-login').disabled = true
+  err('正在读取你日常浏览器的登录态…')
+  try {
+    const r = await post('/api/profile-login')
+    if (!r.ok) throw new Error(r.message || '读取失败')
+    okScreen()
+  } catch (e) { err(e.message); $('profile-login').disabled = false }
 })
 $('go').addEventListener('click', async () => {
   const phone = $('phone').value.trim(), password = $('password').value
@@ -639,12 +651,15 @@ $('go-jwt').addEventListener('click', async () => {
     let server
     let closed = false
     let timer
+    // settle 之后 waitForCreds 要能尽快停下（否则插件窗口会多开 5 分钟）
+    let finished = false
     const closeServer = () => new Promise((resolve) => {
       if (closed || !server) return resolve()
       closed = true
       server.close(() => resolve())
     })
     const settle = (ok, value) => {
+      finished = true
       if (timer !== undefined) clearTimeout(timer)
       void closeServer()
       ok ? settleOk(value) : settleFail(value)
@@ -656,8 +671,8 @@ $('go-jwt').addEventListener('click', async () => {
       res.end(JSON.stringify(data))
     }
 
-    // ① 开窗后会话挂在这：Google 交接（②）靠它把 handoffRequested 落上去，
-    //    登录流程的 waitForCreds 据此开始从用户日常 FF profile 读登录态。
+    // ① 开窗后会话挂在这：①″（读取日常浏览器登录态）settle 之后，
+    //    waitForCreds 用它检查是否该提前收工。
     let activeBrowserSession
 
     // ⚠ 先声明再在 listen 决议后赋值（同 astudio）：handler 要读它做同源校验。
@@ -733,20 +748,16 @@ $('go-jwt').addEventListener('click', async () => {
             activeBrowserSession = session
             // 页面可能落在任意子域，用根域匹配 target（letsmagic.cn / magicrew.ai）
             const hostFragment = new URL(site.web).hostname.replace(/^www\./, '')
-            // ② 发生过（走用户日常浏览器）：关窗时不删默认 profile
-            //     （同一份 window 引用，只挂到另一张 profile 上）
-            // ⚠ handoff 后除了 ① 窗口自己的 localStorage，还读**用户日常 Firefox
-            //   profile 的 localStorage**（不同 profile 不共享 cookie/localStorage，
-            //   用户在自己的 FF 里登录后只能从磁盘读）。见 firefox-profile-creds.mjs。
-            const siteHostname = new URL(site.web).hostname
+            // ①″（读取日常浏览器登录态）成功后 settle 会把 finished 置 true，
+            //    这里提前收工并关掉插件自己的窗口。
             const creds = await waitForCreds(session, hostFragment, {
               timeout: 300_000,
-              pollExtra: async () => {
-                if (!activeBrowserSession?.handoffRequested) return null
-                return await readCredsFromFirefoxProfile(siteHostname)
-              },
+              shouldStop: () => finished,
             })
-            if (!creds) throw new Error('浏览器登录超时（5 分钟内未检测到登录完成）')
+            if (!creds) {
+              if (finished) return // ①″ 已经 settle 过了，不重复报错
+              throw new Error('浏览器登录超时（5 分钟内未检测到登录完成）')
+            }
             const { jwt, org, name } = creds
             // 用读到的 JWT 签发 api_key
             const gw = await issueGatewayKey(site, { token: jwt, organizationCode: org })
@@ -767,10 +778,9 @@ $('go-jwt').addEventListener('click', async () => {
           return
         }
         if (pathname === '/api/google-handoff') {
-          // ②：用**上面选定的**那个浏览器（用户 12-04 要求，不再走系统默认顺序）
-          // 打开同一张登录页，用户在这个日常 profile 里完成 Google 登录。
-          // 登录态落在这个 profile 的 localStorage；插件会从磁盘只读读取
-          // （firefox-profile-creds.mjs）——不同浏览器 profile 之间 cookie/localStorage 不共享。
+          // ①′（保持上游原语义）：只用**上面选定的**浏览器打开同一张登录页，
+          // 让用户在自己日常 profile 里完成 Google 登录（避开插件窗口的 webdriver 被拒）。
+          // ⚠ 只打开，不读任何东西；要读取登录态请点 ①″。
           if (!activeBrowserSession) {
             return sendJson(res, 200, { ok: false, message: '请先点上面任一浏览器按钮把登录窗口拉起，再点这个按钮' })
           }
@@ -780,9 +790,38 @@ $('go-jwt').addEventListener('click', async () => {
           //   （否则 closeSession 会跳过收尾，留下一个多余 FF 窗口）。
           const target = openInDefaultBrowser(`${site.web}/login`, null, activeBrowserSession.browserPath)
           if (!target) return sendJson(res, 200, { ok: false, message: '选定的浏览器不可用，没法走 Google 交接 —— 换其它登录方式' })
-          // 开启磁盘凭据轮询：用户在日常浏览器登录完成后，从它的 FF profile 读登录态
-          activeBrowserSession.handoffRequested = true
           return sendJson(res, 200, { ok: true, exe: target.exe })
+        }
+        if (pathname === '/api/profile-login') {
+          // ①″：从用户日常浏览器的 profile 只读登录态（Firefox sqlite / Chromium LevelDB）。
+          // 显式点击才读；不打开任何窗口；不依赖 ① 是否开过。
+          const siteHostname = new URL(site.web).hostname
+          let creds = null
+          try { creds = await readCredsFromFirefoxProfile(siteHostname) } catch { /* 下一来源 */ }
+          if (!creds) {
+            try {
+              const { readCredsFromChromiumProfile } = await import('./chromium-profile-creds.mjs')
+              creds = await readCredsFromChromiumProfile(siteHostname)
+            } catch { /* ignore */ }
+          }
+          if (!creds) {
+            return sendJson(res, 200, {
+              ok: false,
+              message: `没在你日常浏览器的 profile 里读到登录态。请确认：① 日常浏览器是 Firefox / Edge / Chrome 之一；② 已经在那个浏览器里登录过 ${site.web}。`,
+            })
+          }
+          const gw = await issueGatewayKey(site, { token: creds.jwt, organizationCode: creds.org })
+          sendJson(res, 200, { ok: true })
+          settle(true, {
+            token: creds.jwt,
+            organizationCode: creds.org,
+            nickname: await resolveNickname(site, { nickname: creds.name, token: creds.jwt, organizationCode: creds.org }),
+            apiKey: gw.apiKey,
+            refreshToken: gw.refreshToken,
+            apiKeyExpiresAt: gw.apiKeyExpiresAt,
+            refreshTokenExpiresAt: gw.refreshTokenExpiresAt,
+          })
+          return
         }
         sendJson(res, 404, { ok: false, message: 'not found' })
       } catch (error) {
