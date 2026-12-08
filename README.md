@@ -140,7 +140,10 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
   这保证槽里的凭据始终新鲜（magpie 到期前还会自动轮换一次），代价是**桌面客户端
   自己的会话被作废**，客户端之后会要求重新登录（重新登录后两边各自独立可用）；
 - **桌面端导入的旧 token 查不了余额**（资产服务返回 410000），插件会自动用
-  refresh_token 换发新 token 再查——这一步对用户透明，但首次查询会慢约一秒。
+  refresh_token 换发新 token 再查——这一步对用户透明，但首次查询会慢约一秒；
+- **对话/目录请求必须带客户端 UA**（0.13.16 起，修 #29）：国际站 WAF 按 `User-Agent` 放行，
+  缺它时 bun 宿主默认 UA（`Bun/x.y.z`）会被挡成 **405**，对话与模型目录全废。现在
+  `headersFor()` 统一带 `AutoClaw/<版本> (Windows-x64)`（与钱包请求同源），两站一致、国内无副作用。
 
 协议参考：对话/续期/模型配置端点来自 [iJetLi/dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub)
 的实测实现；钱包与批次分档端点/头组合来自社区 `opencode-autoclaw-auth` 的公开实现。

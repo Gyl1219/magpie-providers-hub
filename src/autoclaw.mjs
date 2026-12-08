@@ -170,6 +170,9 @@ function headersFor(site, { accessToken, modelId, stream }) {
   const ts = String(Math.floor(Date.now() / 1000))
   const h = {
     'Content-Type': 'application/json',
+    // 国际站 WAF 要求客户端 UA：缺它时 bun 默认 UA（Bun/x.y.z）会被挡成 405，
+    // 对话 / catalog 全废。与 walletHeaders 对齐带 AutoClaw/<ver> (Windows-x64)。
+    'User-Agent': `AutoClaw/${CLIENT_VERSION} (Windows-x64)`,
     'X-Version': CLIENT_VERSION,
     'X-Auth-Appid': APP_ID,
     'X-Auth-TimeStamp': ts,
@@ -914,6 +917,7 @@ export const autoclawCnChannel = makeAutoclawChannel(SITES.cn)
 export {
   parsePasted as autoclawParsePasted,
   withSystemPrefix as autoclawWithSystemPrefix,
+  headersFor as autoclawHeadersFor,
   probeLocal as autoclawProbeLocal,
   SITES as AUTOCLAW_SITES,
   FALLBACK_MODEL_IDS as AUTOCLAW_FALLBACK_IDS,

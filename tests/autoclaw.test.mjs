@@ -21,6 +21,7 @@ const {
   autoclawCnChannel,
   autoclawParsePasted,
   autoclawWithSystemPrefix,
+  autoclawHeadersFor,
   AUTOCLAW_SITES,
 } = await import('../src/autoclaw.mjs')
 
@@ -151,6 +152,7 @@ test('对话：国际站带 X-Version + X-Authorization + 签名字段', async (
     assert.equal(sent.headers['X-Authorization'], 'Bearer AT1')
     assert.equal(sent.headers['X-Auth-Appid'], '100003')
     assert.match(sent.headers['X-Auth-Sign'], /^[0-9a-f]{32}$/, 'MD5 签名')
+    assert.equal(sent.headers['User-Agent'], 'AutoClaw/2.1.1 (Windows-x64)', '国际站 WAF 要求客户端 UA（#29）')
     const payload = JSON.parse(sent.body)
     assert.equal(payload.messages[0].role, 'system')
     assert.match(payload.messages[0].content, /You are AutoClaw/)
@@ -168,6 +170,22 @@ test('对话：国内站打国内基址', async () => {
       { body: { model: 'zai_auto', messages: [{ role: 'user', content: 'hi' }] } },
     )
     assert.match(stub.calls[0].url, /^https:\/\/autoglm-acceleration-api\.zhipuai\.cn\//, '走国内站')
+  } finally { stub.restore() }
+})
+
+// #29：headersFor（对话 + catalog 共用）必须带客户端 UA，否则 bun 默认 UA 被国际站 WAF 挡成 405。
+test('请求头：headersFor 两站都带 AutoClaw/<ver> (Windows-x64) UA，catalog 也走它（#29）', async () => {
+  for (const site of [AUTOCLAW_SITES.intl, AUTOCLAW_SITES.cn]) {
+    const h = autoclawHeadersFor(site, { accessToken: 'AT', modelId: 'zai_auto', stream: false })
+    assert.equal(h['User-Agent'], 'AutoClaw/2.1.1 (Windows-x64)', `${site.id} 对话头缺 UA`)
+    assert.equal(h['User-Agent'], h['X-Version'] && `AutoClaw/${h['X-Version']} (Windows-x64)`, 'UA 版本应与 X-Version 一致')
+  }
+  // catalog 目录请求也走 headersFor，抓真实发出的头断言
+  const stub = stubFetch([{ match: 'autoclaw-model-config', respond: () => json({ code: 0, data: { models: [] } }) }])
+  try {
+    await autoclawChannel.catalog({ key: '{"accessToken":"AT1"}' })
+    const sent = stub.calls[0]
+    assert.equal(sent.headers['User-Agent'], 'AutoClaw/2.1.1 (Windows-x64)', '目录请求缺 UA 会 405')
   } finally { stub.restore() }
 })
 
