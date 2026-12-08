@@ -38,6 +38,9 @@ const {
   qiniuResolveUpstreamId,
   qiniuResetModelCache,
   qiniuSanitizeToolSchema,
+  qiniuSubscriptionWindows,
+  qiniuRespackWindows,
+  qiniuShanghaiWeekStart,
 } = await import('../src/qiniu.mjs')
 
 test.after(() => {
@@ -708,8 +711,13 @@ test('积分：token 有数但价目表缺计费项 → 退回 token 口径，�
   }
 })
 
-test('积分：qiniuPlanPoints 显式设 0 → 退回旧的 token 档位逻辑', async () => {
+test('积分：qiniuPlanPoints 显式设 0 → 跳过三级额度口径，直接走 token 档位', async () => {
   const stub = stubFetch([
+    // 订阅/资源包/cost 都有数据也不该被读：0 是「关掉」，不是「没填」
+    { match: '/v1/subscription/usage', respond: () => json(SUB_USAGE_OK) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json({ code: 0, data: [AI_PACK] }) },
+    { match: '/v1/market/models', respond: () => json(MARKET) },
+    { match: 'cost?type=', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 0.02, 0)) },
     { match: '/v3/stat/usage', respond: () => json({ status: true, data: [{ name: 'qiniu/conatus-free', items: [{ key: 'output', unit_name: 'token', unit_size_default: 1000, total: 1 }] }] }) },
   ])
   try {
@@ -719,7 +727,9 @@ test('积分：qiniuPlanPoints 显式设 0 → 退回旧的 token 档位逻辑',
     )
     assert.equal(rows.length, 1)
     assert.match(rows[0].display, /今日已用 1000/)
-    assert.equal(stub.calls[0].url.includes('/v1/market/models'), false, '不查价目表')
+    assert.equal(stub.calls.some((c) => c.url.includes('/v1/subscription/usage')), false, '显式 0 不查订阅')
+    assert.equal(stub.calls.some((c) => c.url.includes('respack')), false, '显式 0 不查资源包')
+    assert.equal(stub.calls.some((c) => c.url.includes('/v1/market/models')), false, '显式 0 不查价目表')
   } finally {
     stub.restore()
   }
@@ -741,6 +751,208 @@ test('积分：cost 接口挂了 → 退回 token 口径，不抛、不出假百
   } finally {
     stub.restore()
   }
+})
+
+// ── 官方订阅额度端点（issue #31 / PR #28 提交②）────────────────────────
+
+// 真机响应形状（裁剪）：usage_week / usage_month 的 consumed/limit/remaining 与控制台同源
+const SUB_USAGE_OK = {
+  status: true,
+  data: [{
+    subscription: { is_active: true, credit_limit_per_week: 20000000, credit_limit_per_month: 49500000 },
+    usage_week: {
+      window_start: '2026-11-30T00:00:00+08:00',
+      window_end: '2026-12-07T00:00:00+08:00',
+      consumed_credits: 11331383,
+      limit_credits: 20000000,
+      remaining_credits: 8668617,
+    },
+    usage_month: {
+      window_start: '2026-12-03T00:00:00+08:00',
+      window_end: '2027-01-03T00:00:00+08:00',
+      consumed_credits: 11331383,
+      limit_credits: 49500000,
+      remaining_credits: 38168617,
+    },
+  }],
+}
+
+test('订阅优先：/v1/subscription/usage 生效 → 周/月窗口原样透出，不折算、不碰 cost', async () => {
+  const stub = stubFetch([{ match: '/v1/subscription/usage', respond: () => json(SUB_USAGE_OK) }])
+  try {
+    const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.equal(rows.length, 2)
+    assert.equal(rows[0].name, '周度积分')
+    assert.equal(rows[0].limit, 20000000)
+    assert.equal(rows[0].amount, 11331383, 'consumed_credits 原样透传')
+    assert.equal(rows[0].used, 56.656915)
+    assert.equal(rows[0].display, '本周已用 1133 万 / 共 2000 万 积分（56.7%），剩余 867 万')
+    assert.equal(rows[0].resetsAt, new Date(Date.parse('2026-12-07T00:00:00+08:00')).toISOString(),
+      '重置点取服务端 window_end，不是自己算的周一')
+    assert.equal(rows[1].name, '月度积分')
+    assert.equal(rows[1].limit, 49500000)
+    assert.equal(rows[1].display, '月度已用 1133 万 / 共 4950 万 积分（22.9%），剩余 3817 万')
+    assert.equal(stub.calls.some((c) => c.url.includes('/v3/stat/usage/apikey/cost')), false,
+      '订阅命中后不再打 cost 接口（折算对不平）')
+    assert.equal(stub.calls.some((c) => c.url.includes('respack')), false, '订阅命中后不看资源包')
+    const sub = stub.calls.find((c) => c.url.includes('/v1/subscription/usage'))
+    assert.match(sub.headers.authorization, /^Qiniu AK:/, '订阅端点同样走 AK/SK 签名')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('订阅优先：无生效订阅（data 空 / is_active=false）→ 返回 null，交给下一级', async () => {
+  for (const payload of [
+    { status: true, data: [] },
+    { status: true, data: [{ subscription: { is_active: false }, usage_week: { limit_credits: 20000000 } }] },
+  ]) {
+    const stub = stubFetch([{ match: '/v1/subscription/usage', respond: () => json(payload) }])
+    try {
+      const rows = await qiniuSubscriptionWindows({ accessKey: 'AK', secretKey: 'SK' }, Date.now())
+      assert.equal(rows, null)
+    } finally {
+      stub.restore()
+    }
+  }
+})
+
+// ── 资源包账单（issue #31 第二点）─────────────────────────────────────
+
+const respackPayload = (rows) => ({ code: 0, message: 'Success', data: rows })
+const AI_PACK = {
+  item_name: 'AI推理大模型系列通用计费项',
+  zone_name: '中国大陆',
+  available_time: '全时段',
+  total_surplus: 10000000,
+  month_used: 2500000,
+  month_remain: 7500000,
+  respack_unit: 'token',
+}
+
+test('资源包：订阅没有 → 读账单 API 的「AI 推理」计费项，出剩余/已用', async () => {
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json({ status: true, data: [] }) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json(respackPayload([
+      // 同账号的 CDN 包必须被忽略，否则会把 GB 当 token 显示
+      { item_name: 'CDN加速通用计费项', total_surplus: 5120, month_used: 0, month_remain: 5120, respack_unit: 'GB' },
+      AI_PACK,
+    ])) },
+  ])
+  try {
+    const FIXED_NOW = Date.parse('2026-12-08T12:00:00+08:00')
+    const rows = await qiniuChannel.usage(CRED, {
+      options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' },
+      now: FIXED_NOW,
+    })
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].name, '资源包额度')
+    assert.equal(rows[0].limit, 10000000)
+    assert.equal(rows[0].amount, 2500000)
+    assert.equal(rows[0].used, 25)
+    assert.equal(rows[0].display, '本月剩余 750 万 token / 共 1000 万 token（已用 250 万 token；AI推理大模型系列通用计费项）')
+    assert.equal(rows[0].resetsAt, new Date(Date.parse('2027-01-01T00:00:00+08:00')).toISOString(),
+      '资源包没有作废时间，只挂「下月 1 号」的重置点')
+    assert.equal(stub.calls.some((c) => c.url.includes('/v3/stat/usage/apikey/cost')), false,
+      '资源包命中后不再折算 cost')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('资源包：只有非 AI 计费项（CDN 等）→ 不算额度，回退 cost 折算', async () => {
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json({ status: true, data: [] }) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json(respackPayload([
+      { item_name: 'CDN加速通用计费项', total_surplus: 5120, month_used: 0, month_remain: 5120, respack_unit: 'GB' },
+    ])) },
+    { match: '/v1/market/models', respond: () => json(MARKET) },
+    { match: 'cost?type=day', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 0.02, 0)) },
+    { match: 'cost?type=month', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 100, 0)) },
+  ])
+  try {
+    // key 要和 cost 响应里的脱敏 api_key 对得上（前 5 位 sk-ab 相同），否则 cost 口径判「没对上」
+    const rows = await qiniuChannel.usage({ key: 'sk-abcd1234' }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.equal(rows[0].name, '今日已用')
+    assert.equal(rows[0].display, '今日 40 积分（20 token）')
+    assert.equal(rows.some((w) => w.name === '资源包额度'), false, 'CDN 包不是 token 额度')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('资源包：账单 API 报错（code≠0）→ 返回 null，不抛', async () => {
+  const stub = stubFetch([
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json({ code: 1010, message: 'RespackOverviewGetFailed' }) },
+  ])
+  try {
+    assert.equal(await qiniuRespackWindows({ accessKey: 'AK', secretKey: 'SK' }, Date.now()), null)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('资源包：名字里含 "Baidu" 的无关包不能被当成 AI 额度（\\bAI\\b 边界）', async () => {
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json({ status: true, data: [] }) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json(respackPayload([
+      { item_name: 'Baidu 智能云加速包', total_surplus: 999, month_used: 0, month_remain: 999, respack_unit: 'GB' },
+    ])) },
+    { match: '/v1/market/models', respond: () => json(MARKET) },
+    { match: 'cost?type=day', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 0.02, 0)) },
+    { match: 'cost?type=month', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 100, 0)) },
+  ])
+  try {
+    // key 要与 cost 响应的脱敏 api_key 对得上（前 5 位 sk-ab），否则 cost 口径判「没对上」
+    const rows = await qiniuChannel.usage({ key: 'sk-abcd1234' }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.equal(rows.some((w) => w.name === '资源包额度'), false, '"Baidu" 里的 ai 不是 AI 计费项')
+    assert.equal(rows[0].name, '今日已用')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('三级优先级：订阅 > 资源包 > cost 折算（三级都有数据时只出订阅）', async () => {
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json(SUB_USAGE_OK) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json(respackPayload([AI_PACK])) },
+    { match: '/v1/market/models', respond: () => json(MARKET) },
+    { match: 'cost?type=day', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 0.02, 0)) },
+    { match: 'cost?type=month', respond: () => json(costPayload('sk-abcd*****4a02', 'default-plan', 100, 0)) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.deepEqual(rows.map((w) => w.name), ['周度积分', '月度积分'])
+    assert.equal(stub.calls.some((c) => c.url.includes('respack')), false)
+    assert.equal(stub.calls.some((c) => c.url.includes('cost?type=')), false)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('三级优先级：订阅失败 → 资源包命中 → 不打 cost', async () => {
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json({ status: false, error: 'boom' }) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json(respackPayload([AI_PACK])) },
+    { match: '/v1/market/models', respond: () => json(MARKET) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].name, '资源包额度')
+    assert.equal(stub.calls.some((c) => c.url.includes('cost?type=')), false)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('周窗口兜底：服务端没给 window_end 时用北京时间本周一 0 点推算', () => {
+  // 2026-12-06 是周日：本周一 = 11-30，下周一（重置点）= 12-07
+  const now = Date.parse('2026-12-06T23:00:00+08:00')
+  assert.equal(new Date(qiniuShanghaiWeekStart(now)).toISOString(), '2026-11-29T16:00:00.000Z')
+  assert.equal(new Date(qiniuShanghaiWeekStart(now, 1)).toISOString(), '2026-12-06T16:00:00.000Z')
+  const monday = Date.parse('2026-12-07T10:00:00+08:00')
+  assert.equal(new Date(qiniuShanghaiWeekStart(monday)).toISOString(), '2026-12-06T16:00:00.000Z')
 })
 
 // ── 签到 ──────────────────────────────────────────────────────────────

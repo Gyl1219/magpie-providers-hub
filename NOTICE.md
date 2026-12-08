@@ -44,9 +44,13 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 不包含读取其它进程内存或导入本机登录态的实现。新域名与 OAuth app id 待 maintainer 确认，
 因此它的社区 registry 登记单独一条 PR（渠道本身自 0.13.12 起随包）。
 
-两条需要知会的行为：请求头 `Marvis-Scene` 固定 `preload_summary`（正常计费，无免额度旁路）；
+三条需要知会的行为：请求头 `Marvis-Scene` 固定 `preload_summary`（正常计费，无免额度旁路）；
 发请求前会把 `system` / `developer` 消息里点名 Claude / Codex / OpenAI 等厂商的**身份句本体**
-换成中性的中文身份句（上游把英文身份句判为 `4100406`），句后约束与 `user` 消息保持原样。
+换成中性的中文身份句（上游把英文身份句判为 `4100406`），句后约束与 `user` 消息保持原样；
+AutoClaw（国际 / 国内）发请求前会把**首条 system** 里点名竞品 agent 的**人设整句**
+（如「You are Claude Code.」「You are Codex.」「You are an AI agent powered by DeepSeek Harness.」）
+换成**语义不变的近义表述**（补冠词 / 换同义词，不插零宽空格）——上游对这类整句做精确指纹拦截，
+命中即回 406 空响应体；首条 system 的其余内容与非首条消息一字不动。
 
 本机按需、不随包发布的一条：
 

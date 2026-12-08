@@ -172,6 +172,22 @@ async function main() {
   }
   armTimer(savedEvery > 0 ? savedEvery : 0);
 
+  // ── 七牛云 AK/SK 与月度总额 ──
+  // 只读回显、保存时写回 options。页面沙盒拿不到凭据本身（快照不含凭据），
+  // 所以 SecretKey 一律留空显示：不回显等于不泄漏；留空保存 = 保留原值。
+  const akInput = document.getElementById("qiniuAccessKey");
+  const skInput = document.getElementById("qiniuSecretKey");
+  const planInput = document.getElementById("qiniuPlanPoints");
+  if (akInput) akInput.value = typeof opts.qiniuAccessKey === "string" ? opts.qiniuAccessKey : "";
+  if (skInput) skInput.value = "";
+  if (planInput) {
+    const n = Number(opts.qiniuPlanPoints);
+    // 0 也要回显：0 是「关掉三级额度口径」的显式开关，显示成空会被当成「没填」而清掉。
+    const raw = opts.qiniuPlanPoints;
+    planInput.value = raw !== undefined && raw !== null && String(raw).trim() !== "" && Number.isFinite(n)
+      ? String(n) : "";
+  }
+
   // ── 页内登录 ──
   const save = document.getElementById("save");
   if (!save) { show("status", "页面结构缺失：#save"); return; }
@@ -182,6 +198,25 @@ async function main() {
       for (const k in opts) next[k] = opts[k];
       // MiniMax 国际版（含 XFF 输入框）已随渠道删除：不再写 minimaxXff
       if (typeof opts.minimaxXff !== "undefined") next.minimaxXff = opts.minimaxXff;
+
+      // 七牛：AK 空 = 删掉（取消额度显示）；SK 空 = 保留原值（不回显也不误删）。
+      // 只在页面真的渲染了这三个输入框时才写，免得别的页面复用 app.js 时把配置清空。
+      if (akInput) {
+        const ak = String(akInput.value || "").trim();
+        if (ak) next.qiniuAccessKey = ak;
+        else { delete next.qiniuAccessKey; delete next.qiniuSecretKey; }
+      }
+      if (skInput) {
+        const sk = String(skInput.value || "").trim();
+        if (sk) next.qiniuSecretKey = sk;
+      }
+      if (planInput) {
+        const raw = String(planInput.value || "").trim().replace(/[,，\s]/g, "");
+        const n = Number(raw);
+        // 0 = 显式关闭三级口径（不是「没填」），必须原样保留；负数/非数字才丢弃。
+        if (raw !== "" && Number.isFinite(n) && n >= 0) next.qiniuPlanPoints = n;
+        else delete next.qiniuPlanPoints;
+      }
       await magpie.options.set(next);
       show("status", "已保存 — 到「插件」把 Providers Hub 关掉再打开生效");
     } catch (e) {

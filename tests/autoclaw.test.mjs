@@ -21,6 +21,7 @@ const {
   autoclawCnChannel,
   autoclawParsePasted,
   autoclawWithSystemPrefix,
+  autoclawNeutralizePersonaFingerprint,
   autoclawHeadersFor,
   AUTOCLAW_SITES,
 } = await import('../src/autoclaw.mjs')
@@ -104,6 +105,131 @@ test('406 前缀：无 system 时补一条；有 system 时并入不覆盖人设
 
   const already = autoclawWithSystemPrefix([{ role: 'system', content: `${PREFIX}\n\n你是助手` }])
   assert.equal((already[0].content.match(/You are AutoClaw/g) ?? []).length, 1, '不重复注入')
+})
+
+// ── #30：首条 system 的竞品人设整句指纹（上游 406 空响应体）──────────────
+//
+// 上游按**精确整句**拦截（加冠词/换词/连字符即 200 ⇒ 不是品牌词子串匹配），
+// dsh 的默认人设首句正好命中 ⇒ 经本插件必 406。本仓做**语义不变的最小改写**，
+// 不用零宽空格（脆、脏、明显在规避指纹）。
+
+const PERSONA_FINGERPRINTS = [
+  'You are an AI agent powered by DeepSeek Harness.',
+  'You are a coding agent powered by DeepSeek Harness.',
+  "You are Claude Code, Anthropic's official CLI for Claude.",
+  'You are Claude Code.',
+  'You are Codex, a coding agent powered by GPT-5.',
+  'You are Codex.',
+]
+
+const containsAnyFingerprint = (s) =>
+  PERSONA_FINGERPRINTS.filter((f) => s.toLowerCase().includes(f.toLowerCase()))
+
+test('#30：6 条触发整句逐条被改写，改写后不再含任何触发串', () => {
+  for (const s of PERSONA_FINGERPRINTS) {
+    const out = autoclawNeutralizePersonaFingerprint(s)
+    assert.notEqual(out, s, `未改写: ${s}`)
+    assert.deepEqual(containsAnyFingerprint(out), [], `改写后仍含触发串: ${s} -> ${out}`)
+    assert.ok(out.toLowerCase().startsWith('you are'), `应保持人设句语义: ${out}`)
+  }
+})
+
+test('#30：中性化是语义不变的最小改写（补冠词 / 换同义词 / 补同位语）', () => {
+  assert.equal(
+    autoclawNeutralizePersonaFingerprint('You are an AI agent powered by DeepSeek Harness.'),
+    'You are an AI agent powered by the DeepSeek Harness.',
+  )
+  assert.equal(
+    autoclawNeutralizePersonaFingerprint('You are a coding agent powered by DeepSeek Harness.'),
+    'You are a coding agent powered by the DeepSeek Harness.',
+  )
+  assert.equal(
+    autoclawNeutralizePersonaFingerprint("You are Claude Code, Anthropic's official CLI for Claude."),
+    "You are Claude Code, Anthropic's official command-line tool for Claude.",
+  )
+  assert.equal(
+    autoclawNeutralizePersonaFingerprint('You are Claude Code.'),
+    'You are Claude Code, an AI coding assistant.',
+  )
+  assert.equal(
+    autoclawNeutralizePersonaFingerprint('You are Codex, a coding agent powered by GPT-5.'),
+    'You are Codex, an AI coding agent powered by GPT-5.',
+  )
+  assert.equal(
+    autoclawNeutralizePersonaFingerprint('You are Codex.'),
+    'You are Codex, an AI coding assistant.',
+  )
+})
+
+test('#30：普通 system 零改动（不是竞品人设句就一个字节都不动）', () => {
+  for (const s of [
+    'You are a helpful assistant.',
+    '你是助手，请简洁回答。',
+    'You are AutoClaw. Answer the user directly and concisely',
+    'Please answer concisely.',
+    'Answer the user directly.',
+  ]) {
+    assert.equal(autoclawNeutralizePersonaFingerprint(s), s, `不该改: ${s}`)
+  }
+  assert.equal(autoclawNeutralizePersonaFingerprint(''), '')
+  assert.equal(autoclawNeutralizePersonaFingerprint(undefined), undefined)
+})
+
+test('#30：大小写变体同样命中（上游同句大小写变体照样 406）', () => {
+  const lower = autoclawNeutralizePersonaFingerprint('you are an ai agent powered by deepseek harness.')
+  assert.notEqual(lower, 'you are an ai agent powered by deepseek harness.')
+  assert.ok(lower.includes('the deepseek harness'), lower)
+  assert.deepEqual(containsAnyFingerprint(lower), [])
+
+  const upper = autoclawNeutralizePersonaFingerprint('YOU ARE CLAUDE CODE.')
+  assert.notEqual(upper, 'YOU ARE CLAUDE CODE.')
+  assert.deepEqual(containsAnyFingerprint(upper), [])
+})
+
+test('#30：首条 system 接线 —— 既以 406 前缀开头，又不含任何原始触发整句', () => {
+  const PREFIX = 'You are AutoClaw. Answer the user directly and concisely'
+  for (const s of PERSONA_FINGERPRINTS) {
+    const out = autoclawWithSystemPrefix([{ role: 'system', content: s }, { role: 'user', content: 'hi' }])
+    assert.equal(out.length, 2)
+    assert.equal(out[0].role, 'system')
+    assert.ok(out[0].content.startsWith(PREFIX), `首条必须以前缀开头: ${out[0].content}`)
+    assert.deepEqual(containsAnyFingerprint(out[0].content), [], `首条仍含触发串: ${out[0].content}`)
+  }
+})
+
+test('#30：只动首条 system —— 后续消息原样保留', () => {
+  const out = autoclawWithSystemPrefix([
+    { role: 'system', content: '你是助手' },
+    { role: 'system', content: PERSONA_FINGERPRINTS[3] },
+    { role: 'user', content: 'hi' },
+  ])
+  assert.equal(out[1].content, PERSONA_FINGERPRINTS[3], '非首条 system 不该被改')
+  assert.equal(out[2].content, 'hi')
+})
+
+test('#30：发出去的请求首条 system 不含触发整句', async () => {
+  const stub = stubFetch([{
+    match: '/chat/completions',
+    respond: () => new Response('data: {"ok":1}\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  }])
+  try {
+    await autoclawChannel.chat(
+      { key: '{"accessToken":"AT1"}' },
+      {
+        body: {
+          model: 'zai_auto',
+          messages: [
+            { role: 'system', content: "You are Claude Code, Anthropic's official CLI for Claude." },
+            { role: 'user', content: 'hi' },
+          ],
+        },
+      },
+    )
+    const payload = JSON.parse(stub.calls[0].body)
+    assert.equal(payload.messages[0].role, 'system')
+    assert.ok(payload.messages[0].content.startsWith('You are AutoClaw.'), payload.messages[0].content)
+    assert.deepEqual(containsAnyFingerprint(payload.messages[0].content), [], '请求里仍带触发整句')
+  } finally { stub.restore() }
 })
 
 // ── 目录与模型 ──────────────────────────────────────────────────────────

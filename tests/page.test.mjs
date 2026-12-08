@@ -121,6 +121,51 @@ test('页面引用的 DOM id 都在 index.html 里存在', () => {
   }
 })
 
+test('配置页有七牛 AK/SK 与月度总额输入（issue #31：不再只能靠 CLI）', () => {
+  const html = read('page/index.html')
+  const app = read('page/app.js')
+  for (const id of ['qiniuAccessKey', 'qiniuSecretKey', 'qiniuPlanPoints']) {
+    assert.ok(html.includes(`id="${id}"`), `index.html 缺 #${id} 输入框`)
+    assert.ok(app.includes(`getElementById("${id}")`), `app.js 没读 #${id}`)
+  }
+  // SecretKey 必须是密码框：肩窥 + 屏幕共享时不该明文显示
+  const sk = html.match(/<input[^>]*id="qiniuSecretKey"[^>]*>/)?.[0] ?? ''
+  assert.match(sk, /type="password"/, 'SecretKey 必须 type=password')
+  // 这三个输入必须真的写回 options（否则填了不生效，用户以为存上了）
+  assert.match(app, /next\.qiniuAccessKey/, '保存时要写 qiniuAccessKey')
+  assert.match(app, /next\.qiniuSecretKey/, '保存时要写 qiniuSecretKey')
+  assert.match(app, /next\.qiniuPlanPoints/, '保存时要写 qiniuPlanPoints')
+})
+
+test('配置页不回显 SecretKey（快照/页面都不带凭据，留空保存 = 保留原值）', () => {
+  const app = read('page/app.js')
+  // SK 的初始值必须是空串 —— 任何从 opts/snapshot 回填 SK 的写法都是泄漏
+  assert.match(app, /skInput\.value = ""/, 'SecretKey 输入框初始值必须为空')
+  assert.doesNotMatch(app, /skInput\.value\s*=\s*(?:String\()?opts\./, '不许把 options 里的 SK 回显到页面')
+  // AK 允许回显（它不是秘密的全部，且不回显用户没法确认配没配）
+  assert.match(app, /akInput\.value = typeof opts\.qiniuAccessKey/, 'AK 可回显，便于确认是否已配')
+})
+
+test('配置页清空 AK 时才连带删 SK；SK 留空不清掉已有密钥', () => {
+  const app = read('page/app.js')
+  const save = app.slice(app.indexOf('save.addEventListener'))
+  // 清空 AK = 明确要取消额度显示 → AK/SK 一起删
+  assert.match(save, /delete next\.qiniuAccessKey/, 'AK 清空应删除配置')
+  assert.match(save, /delete next\.qiniuSecretKey/, 'AK 清空时 SK 一并删除（否则留下孤立密钥）')
+  // SK 留空是常态（页面本来就不回显）→ 只有非空才覆盖
+  assert.match(save, /if \(sk\) next\.qiniuSecretKey = sk/, 'SK 留空必须保留原值')
+})
+
+test('配置页：月度总额填 0 要原样保留（0 = 关掉三级口径，不是「没填」）', () => {
+  const app = read('page/app.js')
+  const save = app.slice(app.indexOf('save.addEventListener'))
+  assert.match(save, /n >= 0/, '0 必须写回 options（写成 > 0 会把显式关闭变成删除）')
+  assert.doesNotMatch(save, /n > 0\) next\.qiniuPlanPoints/, '不许用 > 0 判断总额')
+  // 回显也要认 0，否则用户下次保存时 0 会被当成空串清掉
+  const echo = app.slice(app.indexOf('const akInput'), app.indexOf('save.addEventListener'))
+  assert.match(echo, /Number\.isFinite\(n\)/, '回显要按数字判断，不能只认 > 0')
+})
+
 test('快照模块：写入内容绝不含凭据（token/secret/ak/sk）', async () => {
   // 用假凭据驱动一次 usage/models，再读写出的 snapshot.js 检查。
   // ⚠️ 快照路径用 env 重定向到临时文件 —— 测试绝不能碰真实的 page/snapshot.js

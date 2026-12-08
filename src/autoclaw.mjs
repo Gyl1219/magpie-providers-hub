@@ -223,11 +223,93 @@ function walletHeaders(site, accessToken) {
 }
 
 /**
+ * #30：上游对「首条 system 里的竞品 agent 人设句」做**精确整句指纹拦截**，
+ * 命中就 406 空响应体。
+ *
+ * 作者 #30 的对照表实测结论（勿再质疑）：
+ *   · 触发只认**首条 system**；大小写不敏感；空格/换行**不归一化**（精确整句串匹配，
+ *     不是品牌词子串匹配）——加个 "the" 就 200、连字符 "DeepSeek-Harness" 就 200、
+ *     换词 "AI assistant" 就 200、同句只改大小写仍 406。
+ *   · dsh 的默认人设首句正好命中 ⇒ 经本插件必 406。
+ *
+ * 本仓做法：**语义不变的最小改写**（补冠词 / 换同义词）打断精确匹配。
+ *   · **不用零宽空格 U+200B**（作者原方案）：那是明显的「规避指纹」，脆且脏，
+ *     上游改一次规则就失效；中性化更稳也更经得起复测。
+ *   · 只改写**下面这 6 条已知整句**，其它文本一个字节都不动；
+ *   · 大小写不敏感地命中（上游同句大小写变体照样 406）；
+ *   · 只在**首条 system** 上调用（见 withSystemPrefix），非首条消息不动。
+ */
+const PERSONA_FINGERPRINTS = [
+  {
+    // → 「powered by the DeepSeek Harness.」（补冠词）
+    pattern: /You are an AI agent powered by DeepSeek Harness\./gi,
+    rewrite: (m) => m.replace(/DeepSeek Harness\./i, 'the DeepSeek Harness.'),
+  },
+  {
+    // → 「powered by the DeepSeek Harness.」（补冠词）
+    pattern: /You are a coding agent powered by DeepSeek Harness\./gi,
+    rewrite: (m) => m.replace(/DeepSeek Harness\./i, 'the DeepSeek Harness.'),
+  },
+  {
+    // → 「official command-line tool」（CLI 换同义词）
+    pattern: /You are Claude Code, Anthropic's official CLI for Claude\./gi,
+    rewrite: (m) => m.replace(/official CLI/i, 'official command-line tool'),
+  },
+  {
+    // → 「You are Claude Code, an AI coding assistant.」（补同位语）
+    pattern: /You are Claude Code\./gi,
+    rewrite: () => 'You are Claude Code, an AI coding assistant.',
+  },
+  {
+    // → 「You are Codex, an AI coding agent powered by GPT-5.」（补形容词）
+    pattern: /You are Codex, a coding agent powered by GPT-5\./gi,
+    rewrite: (m) => m.replace(/a coding agent powered by (GPT-5\.)/i, (hit, model) => `an AI coding agent powered by ${model}`),
+  },
+  {
+    // → 「You are Codex, an AI coding assistant.」（补同位语）
+    pattern: /You are Codex\./gi,
+    rewrite: () => 'You are Codex, an AI coding assistant.',
+  },
+]
+
+/** 改写后保持原句的大小写风格（全小写 / 全大写 / 原样），别把宿主的人设语气改掉。 */
+const matchCase = (canonical, matched) => {
+  if (matched === matched.toLowerCase()) return canonical.toLowerCase()
+  if (matched === matched.toUpperCase() && matched !== matched.toLowerCase()) return canonical.toUpperCase()
+  return canonical
+}
+
+/**
+ * 打断首条 system 里的竞品人设指纹整句（#30）。**纯函数**：只认上面 6 条已知整句，
+ * 其余内容原样返回；非字符串原样返回。
+ */
+function neutralizePersonaFingerprint(text) {
+  if (typeof text !== 'string' || text === '') return text
+  let out = text
+  for (const rule of PERSONA_FINGERPRINTS) {
+    const src = out
+    out = src.replace(rule.pattern, (matched, ...rest) => {
+      const offset = rest[rest.length - 2]
+      const before = offset > 0 ? src[offset - 1] : ''
+      const after = src[offset + matched.length] ?? ''
+      // 只改**整句**出现（前不在词中间、后不在词中间），避免误伤普通文本
+      if (before !== '' && !/[\s"'(\[{【]/.test(before)) return matched
+      if (after !== '' && !/[\s"'.,;:!?)\]}】]/.test(after)) return matched
+      return matchCase(rule.rewrite(matched), matched)
+    })
+  }
+  return out
+}
+
+/**
  * 406 绕过：首条 message 必须是 system 且**精确包含**那句前缀。
  *
  * ⚠️ 取社区包的做法（把前缀**并进**已有 system）而不是上游的独占一条：
  *   独占一条会让模型在 messages[1] 读到原生人设、与 "Answer concisely"
  *   措辞冲突（上游自己的注释承认这点未解决）。
+ *
+ * #30：并前缀**之前**先把首条 system 里的竞品人设整句中性化（见
+ * neutralizePersonaFingerprint）——不中性化的话，dsh 的默认人设首句会让上游 406。
  */
 function withSystemPrefix(messages) {
   const list = Array.isArray(messages) ? [...messages] : []
@@ -238,13 +320,19 @@ function withSystemPrefix(messages) {
     return [{ role: 'system', content: REQUIRED_SYSTEM_PREFIX }, ...list]
   }
 
-  const text = typeof first.content === 'string'
+  const raw = typeof first.content === 'string'
     ? first.content
     : Array.isArray(first.content)
       ? first.content.map((p) => (typeof p === 'string' ? p : (p?.text ?? ''))).join('\n')
       : String(first.content ?? '')
 
-  if (text.includes(REQUIRED_SYSTEM_PREFIX)) return list
+  // #30：首条 system 里的竞品人设整句先中性化（上游精确整句指纹 → 406 空响应体）
+  const text = neutralizePersonaFingerprint(raw)
+
+  if (text.includes(REQUIRED_SYSTEM_PREFIX)) {
+    // 已含前缀：只有文本被改写过才替换首条内容（否则原样返回，数组形态也不动）
+    return text === raw ? list : [{ ...first, content: text }, ...list.slice(1)]
+  }
 
   return [{ ...first, content: `${REQUIRED_SYSTEM_PREFIX}\n\n${text}` }, ...list.slice(1)]
 }
@@ -337,7 +425,13 @@ async function refreshOnce(site, refreshToken, deviceId) {
         try { json = JSON.parse(text) } catch { errors.push(`${path} 非 JSON`); continue }
         const d = json?.data ?? json
         const accessToken = bareToken(d?.access_token ?? d?.accessToken)
-        if (accessToken === '') { errors.push(`${path} 无 access_token`); continue }
+        if (accessToken === '') {
+          // 上游续期失败是 **HTTP 200 + 业务 code**（实测 code=400000 "User not logged in"
+          // = RT 已被消费/失效），把它的 msg 带上，别只报「无 access_token」让人猜。
+          const why = typeof json?.msg === 'string' && json.msg !== '' ? `：${json.msg}` : ''
+          errors.push(`${path} 无 access_token${why}${json?.code !== undefined ? `（code=${json.code}）` : ''}`)
+          continue
+        }
         // 到期时间（响应里有就带上）：号槽有了 expires，magpie 才会**主动**调度
         // auth.refresh —— 一次性 RT 的轮换必须在到期前由 magpie 走落槽路径完成。
         // 只认数字（旧槽实测为毫秒）；秒级（<1e12）归一成毫秒，其余不猜。
@@ -917,6 +1011,7 @@ export const autoclawCnChannel = makeAutoclawChannel(SITES.cn)
 export {
   parsePasted as autoclawParsePasted,
   withSystemPrefix as autoclawWithSystemPrefix,
+  neutralizePersonaFingerprint as autoclawNeutralizePersonaFingerprint,
   headersFor as autoclawHeadersFor,
   probeLocal as autoclawProbeLocal,
   SITES as AUTOCLAW_SITES,

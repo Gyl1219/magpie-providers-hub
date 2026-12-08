@@ -955,33 +955,54 @@ async function chat(credential, { body, signal } = {}) {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
-// ── 订阅积分口径（企业订阅）────────────────────────────────────────────
+// ── 积分 / 额度口径（订阅 → 资源包 → cost 折算，三级优先）──────────────
 //
 // 七牛控制台的「积分」不是 token：抵扣积分 = 实际用量 × 价格系数，
 // 系数 = 模型刊例价 / ¥0.004 每千 token（订阅文档 2.1、FAQ Q9）。
-//   ⇒ 积分 = tokens × 单价(¥/token) / ¥0.000004
 //
-// 数据来源（都走 AK/SK）：
-//   `/v3/stat/usage/apikey/cost?type=day|month` 按 API Key 分组给 kToken 计数 + 金额，
-//   计费项 key 与 `/v1/market/models` 的 pricing_rules_v2.details_v2 一一对应，
-//   两者相乘即得积分。订阅包的总额/剩余**没有**接口，只能由 `qiniuPlanPoints` 手填。
+// 三级数据源（都走 AK/SK），**按可信度从高到低**：
+//   ① `GET /v1/subscription/usage`（api.qnaigc.com）：企业订阅的官方额度端点，
+//      usage_week / usage_month 的 consumed_credits / limit_credits / remaining_credits
+//      与控制台同源，零折算；window_end 就是重置点。有生效订阅就用它，不再看别的。
+//   ② `GET /billing-api/v1/respack/month-overview`（api.qiniu.com）：资源包（非订阅）
+//      当月概览，`total_surplus` / `month_used` / `month_remain` / `respack_unit`。
+//      只取「AI 推理大模型」计费项 —— 同账号下还有 CDN / 存储等资源包，混进来会算错。
+//   ③ `/v3/stat/usage/apikey/cost?type=day|month` + `/v1/market/models` 折算：
+//      按 API Key 分组给 kToken 计数 + 金额，价目表给单价，两者相乘得积分。
+//      官方扣分含闲时倍率与额外系数，折算结果只能作参考，所以排在最后。
+//
+// `qiniuPlanPoints` 仍只用于 ③ 里手填月度总额（默认 0 = 不编分母）。
 const COST_HOST = 'api.qnaigc.com'
+const BILLING_HOST = 'api.qiniu.com'
+const SUB_USAGE_PATH = '/v1/subscription/usage'
+const RESPACK_PATH = '/billing-api/v1/respack/month-overview'
 const POINTS_PER_YUAN = 1 / 0.000004 // ¥0.004/千token 基准价 ⇒ 1 积分 = ¥0.000004
 const PRICE_TTL_MS = 6 * 60 * 60 * 1000
 let priceCache = { at: 0, value: null }
 
-async function getCostJson(path, { accessKey, secretKey }) {
-  const res = await fetch(`https://${COST_HOST}${path}`, {
+/**
+ * 带 AK/SK 签名的 GET（api.qnaigc.com 与 api.qiniu.com 通用）。
+ *
+ * 两家的错误信封不同：qnaigc 用 `{status:false,error}`，账单 API 用 `{code,message}`
+ * （code=0 才是成功）。两种都认，失败一律抛 —— 调用方按「这一级没有数据」处理。
+ */
+async function getSignedJson(host, path, { accessKey, secretKey }) {
+  const res = await fetch(`https://${host}${path}`, {
     headers: {
-      authorization: qiniuAuthorization(accessKey, secretKey, 'GET', path, COST_HOST),
+      authorization: qiniuAuthorization(accessKey, secretKey, 'GET', path, host),
       accept: 'application/json',
     },
   })
   const payload = await res.json().catch(() => null)
   if (payload?.status === false) throw new Error(payload?.error ?? `HTTP ${res.status}`)
+  if (payload !== null && payload.code !== undefined && Number(payload.code) !== 0) {
+    throw new Error(payload?.message ?? `HTTP ${res.status}`)
+  }
   if (!res.ok || !payload) throw new Error(`HTTP ${res.status}`)
   return payload
 }
+
+const getCostJson = (path, keys) => getSignedJson(COST_HOST, path, keys)
 
 /** `/v1/market/models` → { model_id: { 计费项: ¥/token } }（6 小时缓存）。 */
 async function fetchPrices(keys) {
@@ -1038,7 +1059,114 @@ function shanghaiMonthStart(now = Date.now(), plusMonths = 0) {
 }
 
 /**
- * 积分窗口（企业订阅）。返回 null 表示「这次算不出可信积分」→ 交给 token 口径。
+ * 北京时间某周周一 00:00 的毫秒时间戳（plusWeeks=1 → 下周一 00:00）。
+ *
+ * 只作 `usage_week.window_end` 缺失时的兜底重置点：订阅端点在时以服务端给的
+ * window_end 为准（那才是真正的扣费窗口边界）。
+ */
+function shanghaiWeekStart(now = Date.now(), plusWeeks = 0) {
+  const d = new Date(now + SHANGHAI_OFFSET)
+  // JS getUTCDay(): 0=周日 … 6=周六 → 距本周一几天（周一=0 … 周日=6）
+  const daysSinceMonday = (d.getUTCDay() + 6) % 7
+  const monday = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - daysSinceMonday)
+  return monday - SHANGHAI_OFFSET + plusWeeks * 7 * 24 * 60 * 60 * 1000
+}
+
+/**
+ * ① 官方订阅额度（企业订阅，`GET /v1/subscription/usage`）。
+ *
+ * 只认「生效中 + 本周额度 > 0」的那一条；没有就返回 null 交给下一级。
+ * 数字全部原样透传，**不折算** —— 官方扣分含闲时倍率，自己折算永远对不平。
+ * `window_end` 是服务端给的重置点，直接当 resetsAt。
+ */
+async function subscriptionWindows(keys, now) {
+  let payload
+  try {
+    payload = await getSignedJson(COST_HOST, SUB_USAGE_PATH, keys)
+  } catch {
+    return null
+  }
+  const list = Array.isArray(payload?.data) ? payload.data : []
+  const sub = list.find((s) => s?.subscription?.is_active
+    && Number(s?.usage_week?.limit_credits) > 0) ?? null
+  if (sub === null) return null
+
+  const windows = []
+  const push = (name, usage, fallbackResetMs) => {
+    const consumed = Number(usage?.consumed_credits)
+    const limit = Number(usage?.limit_credits)
+    if (!Number.isFinite(consumed) || !Number.isFinite(limit) || limit <= 0) return
+    const usedPct = Math.min(100, Number(((consumed / limit) * 100).toFixed(6)))
+    const resetMs = Date.parse(usage?.window_end)
+    windows.push({
+      name,
+      used: usedPct,
+      limit,
+      amount: Math.round(consumed * 10) / 10,
+      ...(Number.isFinite(resetMs) ? { resetsAt: new Date(resetMs).toISOString() }
+        : Number.isFinite(fallbackResetMs) ? { resetsAt: new Date(fallbackResetMs).toISOString() } : {}),
+      display: `${name === '周度积分' ? '本周' : '月度'}已用 ${formatTokens(Math.round(consumed * 10) / 10)}`
+        + ` / 共 ${formatTokens(limit)} 积分（${usedPct < 1 ? usedPct.toFixed(3) : usedPct.toFixed(1)}%）`
+        + `，剩余 ${formatTokens(Math.round(Math.max(0, limit - consumed) * 10) / 10)}`,
+    })
+  }
+  push('周度积分', sub.usage_week, shanghaiWeekStart(now, 1))
+  push('月度积分', sub.usage_month, shanghaiMonthStart(now, 1))
+  return windows.length > 0 ? windows : null
+}
+
+/**
+ * 资源包里算「AI 推理大模型」的那一条（同账号还有 CDN/存储包，混算会报错额度）。
+ *
+ * `\bAI\b` 是必须的：裸 `AI` 会命中 "Baidu" 这类名字里的 "ai"，把无关资源包当成 token 额度。
+ * 中文不是 `\w`，所以「AI推理大模型」里的 `AI` 两侧都有词边界，照样命中。
+ */
+const RESPACK_AI_RE = /\bAI\b|大模型|推理|token/i
+
+/**
+ * ② 资源包当月概览（`GET /billing-api/v1/respack/month-overview`）。
+ *
+ * 字段（七牛财务对外 API v1.2，2025-09 文档）：
+ *   item_name（计费项）/ total_surplus（当月可用总量）/ month_used / month_remain /
+ *   respack_unit（单位）。单位是 token 或「万 token」时按整数展示，其它单位只透出原文
+ *   —— 不认识的单位不换算，免得把 GB 当 token 显示。
+ *
+ * ⚠️ 这份响应**不带作废时间**（只有「当月」语义），所以窗口只挂 resetsAt=下月 1 号，
+ *   不编「N 天作废」档位（AGENTS.md 第 1 条：无作废包不走滚动指针）。
+ */
+async function respackWindows(keys, now) {
+  let payload
+  try {
+    payload = await getSignedJson(BILLING_HOST, `${RESPACK_PATH}?page=1&page_size=200`, keys)
+  } catch {
+    return null
+  }
+  const rows = Array.isArray(payload?.data) ? payload.data : []
+  const hit = rows.find((row) => RESPACK_AI_RE.test(String(row?.item_name ?? ''))
+    && Number(row?.total_surplus) > 0)
+  if (hit === undefined) return null
+
+  const total = Number(hit.total_surplus)
+  const used = Number(hit.month_used)
+  const remain = Number.isFinite(Number(hit.month_remain)) ? Number(hit.month_remain) : Math.max(0, total - used)
+  const unit = String(hit.respack_unit ?? '').trim()
+  const unitText = unit === '' ? '' : ` ${unit}`
+  const usedPct = Number.isFinite(used) && total > 0
+    ? Math.min(100, Number(((used / total) * 100).toFixed(6)))
+    : undefined
+  return [{
+    name: '资源包额度',
+    ...(usedPct === undefined ? {} : { used: usedPct, limit: total, amount: used }),
+    resetsAt: new Date(shanghaiMonthStart(now, 1)).toISOString(),
+    display: `本月剩余 ${formatTokens(remain)}${unitText} / 共 ${formatTokens(total)}${unitText}`
+      + `（已用 ${formatTokens(Number.isFinite(used) ? used : 0)}${unitText}；${String(hit.item_name ?? '')}）`,
+  }]
+}
+
+/**
+ * ③ cost 折算（`/v3/stat/usage/apikey/cost` + `/v1/market/models`）。
+ *
+ * 返回 null 表示「这次算不出可信积分」→ 交给 token 口径。
  *
  * 三条不出假数字的规矩（与本文件其余部分一致）：
  *   · 月度总额没声明（`qiniuPlanPoints` 默认 0）→ 只报已用，**不编分母、不画百分比**。
@@ -1047,10 +1175,10 @@ function shanghaiMonthStart(now = Date.now(), plusMonths = 0) {
  *   · 没有一把 key 对上，或 token 有数但价目表查不到计费项 → 那个 0 不是「没用」，是「不知道」，
  *     同样返回 null。
  *
- * 月度总量来自 `qiniuPlanPoints`（七牛没有订阅余额端点，只能手填），
+ * 月度总量来自 `qiniuPlanPoints`（官方订阅端点没有数据时的兜底，只能手填），
  * 订阅 key 名来自 `qiniuPlanKey`（两者都填了才认「订阅 key」，才出百分比）。
  */
-async function pointsUsage(keys, options, now, credential) {
+async function costWindows(keys, options, now, credential) {
   const declaredTotal = Number(options?.qiniuPlanPoints ?? 0)
   const monthlyTotal = Number.isFinite(declaredTotal) && declaredTotal > 0 ? declaredTotal : 0
   const planKeyName = String(options?.qiniuPlanKey ?? '').trim()
@@ -1074,11 +1202,10 @@ async function pointsUsage(keys, options, now, credential) {
 
   const isPlan = monthlyTotal > 0 && planKeyName !== ''
     && (month.group?.name ?? today.group?.name ?? '') === planKeyName
-  const fmtPts = (n) => `${formatTokens(Math.round(n * 10) / 10)}`
   const windows = [{
     name: '今日已用',
     resetsAt: new Date(shanghaiDay(now).end).toISOString(),
-    display: `今日 ${fmtPts(today.points)} 积分（${formatTokens(Math.round(today.tokens))} token）`,
+    display: `今日 ${formatTokens(Math.round(today.points * 10) / 10)} 积分（${formatTokens(Math.round(today.tokens))} token）`,
   }]
   if (isPlan) {
     const usedPct = Math.min(100, Number(((month.points / monthlyTotal) * 100).toFixed(6)))
@@ -1088,16 +1215,31 @@ async function pointsUsage(keys, options, now, credential) {
       limit: monthlyTotal,
       amount: Math.round(month.points * 10) / 10,
       resetsAt: new Date(shanghaiMonthStart(now, 1)).toISOString(),
-      display: `本月已用 ${fmtPts(month.points)} / 共 ${formatTokens(monthlyTotal)} 积分（${usedPct < 1 ? usedPct.toFixed(3) : usedPct.toFixed(1)}%），剩余 ${fmtPts(Math.max(0, monthlyTotal - month.points))}`,
+      display: `本月已用 ${formatTokens(Math.round(month.points * 10) / 10)} / 共 ${formatTokens(monthlyTotal)} 积分（${usedPct < 1 ? usedPct.toFixed(3) : usedPct.toFixed(1)}%），剩余 ${formatTokens(Math.round(Math.max(0, monthlyTotal - month.points) * 10) / 10)}`,
     })
   } else {
     windows.push({
       name: '本月已用',
       resetsAt: new Date(shanghaiMonthStart(now, 1)).toISOString(),
-      display: `本月 ${fmtPts(month.points)} 积分（${formatTokens(Math.round(month.tokens))} token）`,
+      display: `本月 ${formatTokens(Math.round(month.points * 10) / 10)} 积分（${formatTokens(Math.round(month.tokens))} token）`,
     })
   }
   return windows
+}
+
+/**
+ * 积分窗口：**订阅 → 资源包 → cost 折算**，第一个能给出可信数字的胜出。
+ *
+ * 返回 null 表示三级都没数据 → 交给 token 档位口径。
+ * 顺序不能换：订阅是官方同源，资源包是账单 API 的官方数字，
+ * cost 折算受闲时倍率影响只能作参考。
+ */
+async function pointsUsage(keys, options, now, credential) {
+  const sub = await subscriptionWindows(keys, now)
+  if (sub) return sub
+  const respack = await respackWindows(keys, now)
+  if (respack) return respack
+  return costWindows(keys, options, now, credential)
 }
 
 /**
@@ -1130,11 +1272,19 @@ async function usage(credential, extras = {}) {
     }]
   }
 
-  // 积分口径优先（控制台的「积分」才是用户能对账的数）：算得出可信积分就出积分窗口，
-  // 算不出（cost 接口失败 / key 对不上 / 价目表缺项）就退回下面的 token 档位逻辑，
-  // 绝不拿一个来路不明的 0 或假分母顶上去。
-  const points = await pointsUsage(keys, options, now, credential)
-  if (points) return points
+  // 额度口径优先（控制台能对账的数才是真的）：订阅 → 资源包 → cost 折算，
+  // 三级都算不出（接口失败 / 无订阅 / 无资源包 / key 对不上 / 价目表缺项）
+  // 就退回下面的 token 档位逻辑，绝不拿一个来路不明的 0 或假分母顶上去。
+  //
+  // `qiniuPlanPoints` **显式设 0** = 用户明确要求别看积分口径，直接走 token 档位
+  // （保留 main 与 PR #28 的语义：0 不是「没填」，是「关掉」）。
+  const rawPlan = options?.qiniuPlanPoints
+  const planDisabled = rawPlan !== undefined && rawPlan !== null && String(rawPlan).trim() !== ''
+    && Number(rawPlan) === 0
+  if (!planDisabled) {
+    const points = await pointsUsage(keys, options, now, credential)
+    if (points) return points
+  }
 
   let resolved
   try {
@@ -1238,4 +1388,8 @@ export {
   isKeyRejected as qiniuIsKeyRejected,
   resetModelCache as qiniuResetModelCache,
   sanitizeToolSchema as qiniuSanitizeToolSchema,
+  subscriptionWindows as qiniuSubscriptionWindows,
+  respackWindows as qiniuRespackWindows,
+  costWindows as qiniuCostWindows,
+  shanghaiWeekStart as qiniuShanghaiWeekStart,
 }

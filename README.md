@@ -134,7 +134,7 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 - 网页 OAuth / 手机验证码：绿标包也有，本插件**没有**（国际 OAuth 上游至今未打通，
   有需要请用绿标包）。
 
-两个必须知道的细节：
+三个必须知道的细节：
 
 - **导入会轮换登录态**。refresh_token 一次性，导入时立即换发新 pair 落槽——
   这保证槽里的凭据始终新鲜（magpie 到期前还会自动轮换一次），代价是**桌面客户端
@@ -143,7 +143,13 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
   refresh_token 换发新 token 再查——这一步对用户透明，但首次查询会慢约一秒；
 - **对话/目录请求必须带客户端 UA**（0.13.16 起，修 #29）：国际站 WAF 按 `User-Agent` 放行，
   缺它时 bun 宿主默认 UA（`Bun/x.y.z`）会被挡成 **405**，对话与模型目录全废。现在
-  `headersFor()` 统一带 `AutoClaw/<版本> (Windows-x64)`（与钱包请求同源），两站一致、国内无副作用。
+  `headersFor()` 统一带 `AutoClaw/<版本> (Windows-x64)`（与钱包请求同源），两站一致、国内无副作用；
+- **首条 system 里的竞品 agent 人设句会被中性化**（修 #30）：上游对「You are Claude Code.」
+  「You are Codex.」「You are an AI agent powered by DeepSeek Harness.」这类**人设整句**
+  做精确指纹拦截（加个冠词/换词即放行 ⇒ 是整句匹配，不是品牌词匹配），命中就回
+  **406 空响应体**——DSH / Claude Code 的默认人设首句正好命中，等于整条渠道不可用。
+  现在只对**这 6 条已知整句**做**语义不变的最小改写**（补冠词 / 换同义词），
+  首条 system 的其余内容与非首条消息一字不动；不插零宽空格。
 
 协议参考：对话/续期/模型配置端点来自 [iJetLi/dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub)
 的实测实现；钱包与批次分档端点/头组合来自社区 `opencode-autoclaw-auth` 的公开实现。
@@ -304,22 +310,36 @@ Google 对这个自动化标记直接拒掉（`--disable-blink-features=Automati
 - **用量端点已换代**：`api.qiniu.com/ai/inapi/v3/stat/new` 已下线（HTTP 404），现役是
   `api.qnaigc.com/v3/stat/usage?granularity=day&start=…&end=…`（RFC3339，AK/SK 签名，响应把模型
   包在 `data[].models[]`、单位 `unit:"kToken"`）。
-- **卡片按积分显示**（企业订阅：积分 = 实际用量 × 价格系数，系数 = 刊例价 / ¥0.004 每千 token
-  ⇒ `积分 = tokens × 单价(¥/token) / ¥0.000004`）。填了 AK/SK 就直接出
-  「今日 N 积分（M token）」+「本月 N 积分（M token）」。
-- **要出百分比必须自己声明月度总额**（七牛**没有**订阅余额接口，总额只能手填）：
+- **额度三级优先**（填了 AK/SK 才有；每级都走同一把 AK/SK 签名）：
+  1. **企业订阅** —— `GET /v1/subscription/usage`（`api.qnaigc.com`）。`usage_week` /
+     `usage_month` 的 `consumed_credits` / `limit_credits` / `remaining_credits` 与控制台
+     同源，**原样透出、零折算**，`window_end` 直接当重置点。出「周度积分」「月度积分」两条带百分比的窗口。
+  2. **资源包** —— `GET /billing-api/v1/respack/month-overview`（`api.qiniu.com`，财务对外 API）。
+     只取 `item_name` 命中「AI / 大模型 / 推理 / token」的那一条，出
+     「本月剩余 X / 共 Y token（已用 Z）」。⚠️ 同账号还有 CDN / 存储资源包，混进来会把 GB 当 token，
+     所以按计费项名过滤；资源包**没有作废时间**，窗口只挂「下月 1 号」的重置点。
+  3. **按量折算** —— `/v3/stat/usage/apikey/cost?type=day|month` + `/v1/market/models` 价目表，
+     `积分 = tokens × 单价(¥/token) / ¥0.000004`。官方扣分含闲时倍率与额外系数，折算对不平，
+     所以只作兜底（`qiniuPlanPoints` 手填总额才出百分比）。
+  三级都拿不到数字 → 退回 token 档位口径（`今日已用 N token`）。
+- **订阅端点不折算**：早期实现用 cost 的 fee × 250000 反推积分，真机对账是 1815 万 vs 控制台
+  1133 万（闲时倍率在服务端算），已废弃。订阅端点有数据时**不再请求** cost 与资源包。
+- **配置页可直接填**（issue #31）：侧栏页「七牛云额度」一节有 AccessKey / SecretKey（密码框）/
+  月度积分总额三个输入，走 `magpie.options.set`。SecretKey **不回显**（页面与快照都不含凭据），
+  留空保存 = 保留原值；清空 AccessKey 才会把 AK/SK 一起删掉（= 关闭额度显示）。
+- **要出百分比也可以自己声明月度总额**（订阅端点不可用时的手填兜底）：
   ```bash
   magpie plugin options magpie-providers-hub '{"qiniuAccessKey":"…","qiniuSecretKey":"…","qiniuPlanPoints":20000000,"qiniuPlanKey":"default-plan"}'
   ```
   两个都填了才认「订阅 key」，卡片出「本月已用 X / 共 2000 万 积分（p%），剩余 Y」。
-  - `qiniuPlanPoints` = 月度总额，**默认 0 = 不声明**。不填就只报已用，不编分母、不画百分比
-    —— 按别人的套餐编一个总额，百分比和「剩余」会全是错的。
+   - `qiniuPlanPoints` = 月度总额。**不填** = 不声明总额，只报已用，不编分母、不画百分比
+     —— 按别人的套餐编一个总额，百分比和「剩余」会全是错的。**显式填 0** = 连订阅/资源包/
+     cost 三级都不查，直接走 token 档位口径（想自己按 token 管额度时用）。
   - `qiniuPlanKey` = 订阅专用 key 的名字（cost 接口按 `data[].api_keys[].name` 给），
     对不上的 key 只报「本月已用」，不套额度。
-  积分数据来自 `/v3/stat/usage/apikey/cost?type=day|month` 与 `/v1/market/models` 的
-  `pricing_rules_v2`（价目表缓存 6 小时）。cost 接口失败、key 没对上、或价目表查不到计费项时，
-  卡片退回 token 口径（`今日已用 N token`），并可按 `qiniuDailyQuota` / `qiniuActivityTier` 算剩余；
-  `qiniuPlanPoints: 0` 时也是这条口径。
+  第三级积分数据来自 `/v3/stat/usage/apikey/cost?type=day|month` 与 `/v1/market/models` 的
+  `pricing_rules_v2`（价目表缓存 6 小时）。三级都失败、key 没对上、或价目表查不到计费项时，
+  卡片退回 token 口径（`今日已用 N token`），并可按 `qiniuDailyQuota` / `qiniuActivityTier` 算剩余。
 - **带工具的请求不再恒 400**（0.13.14 起）：`tools[].function.parameters` 发出去之前做
   schema 规范化（剥根级 `$schema`/`$id`、裸 schema 补 `type:'object'`、`object` 缺
   `properties` 补 `{}`、`array` 缺 `items`、`pattern` 里 `\0`→`\x00`，递归子 schema）；
