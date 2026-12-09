@@ -1027,12 +1027,19 @@ async function fetchPrices(keys) {
 function sumPoints(payload, prices, apiKey) {
   let points = 0
   let tokens = 0
+  let unpricedTokens = 0
   let group = null
   for (const entry of payload?.data?.api_keys ?? []) {
     const masked = String(entry?.api_key ?? '')
+    // 脱敏 key 形如 `sk-abcd*****4a02`：尾部 4 位是强判据（1/36⁴），可见前缀只在
+    // ≥6 位（`sk-` + 3 个随机字符）时才用。旧写法 `startsWith(apiKey.slice(0,5))`
+    // 只比 `sk-` + 2 个字符，同账号两把 key 前两位撞上就会把别人的用量算进来。
+    const star = masked.indexOf('*')
+    const visiblePrefix = star > 0 ? masked.slice(0, star) : ''
     const same = !apiKey
       || masked === apiKey
-      || (apiKey.length >= 8 && (masked.endsWith(apiKey.slice(-4)) || masked.startsWith(apiKey.slice(0, 5))))
+      || (apiKey.length >= 8 && (masked.endsWith(apiKey.slice(-4))
+        || (visiblePrefix.length >= 6 && apiKey.startsWith(visiblePrefix))))
     if (!same) continue
     group = entry
     for (const model of entry.models ?? []) {
@@ -1046,10 +1053,11 @@ function sumPoints(payload, prices, apiKey) {
         tokens += tok
         const perToken = rule[item.key]
         if (perToken !== undefined) points += tok * perToken * POINTS_PER_YUAN
+        else unpricedTokens += tok
       }
     }
   }
-  return { points, tokens, group }
+  return { points, tokens, unpricedTokens, group }
 }
 
 /** 北京时间某月 1 号 00:00 的毫秒时间戳（plusMonths=1 → 下月 1 号）。 */
@@ -1197,8 +1205,10 @@ async function costWindows(keys, options, now, credential) {
   const today = sumPoints(dayCost, prices, apiKey)
   const month = sumPoints(monthCost, prices, apiKey)
   if (today.group === null && month.group === null) return null
-  const unpriced = (w) => w.tokens > 0 && w.points === 0
-  if (unpriced(today) || unpriced(month)) return null
+  // 只要有 token 用了价目表查不到的计费项，积分就是「少算」而不是「算对了」——
+  // 部分缺价时直接报数会把 100 万 token 的 200 万积分说成 20 万（真机 1133 万只算出
+  // 185 万 的同源缺陷）。退回 token 口径，宁可少一个口径也不报错的积分。
+  if (today.unpricedTokens > 0 || month.unpricedTokens > 0) return null
 
   const isPlan = monthlyTotal > 0 && planKeyName !== ''
     && (month.group?.name ?? today.group?.name ?? '') === planKeyName

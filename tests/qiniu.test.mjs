@@ -680,7 +680,7 @@ test('积分：key 一把都没对上 → 退回 token 口径，不报 0 积分'
 })
 
 test('积分：token 有数但价目表缺计费项 → 退回 token 口径，不报 0 积分', async () => {
-  const key = 'sk-pricegap3e5f6g'
+  const key = '***'
   // cost 里出现的计费项 key 在价目表里查不到（七牛随时可能新增计费项）
   const unpricedCost = (k) => ({
     status: true,
@@ -706,6 +706,77 @@ test('积分：token 有数但价目表缺计费项 → 退回 token 口径，�
     const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
     assert.equal(rows.length, 1)
     assert.match(rows[0].display, /今日已用 3000/)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('积分：部分计费项缺价 → 退回 token 口径，不静默少算（1133 万只算出 185 万 的同源缺陷）', async () => {
+  const key = 'sk-partialgap1a02'
+  // output_peak 有价 100k tokens；cache_peak（价目表新增/缺项）900k tokens 查不到价。
+  // 旧逻辑：tokens 全额累加、points 只算有价项 ⇒ 报「20 万积分（100 万 token）」，
+  // 真值应是 200 万积分——把 10 倍少算当成结果展示，正是本 PR 最初报告的坑。
+  const partialCost = {
+    status: true,
+    data: {
+      timezone: 'Asia/Shanghai',
+      api_keys: [{
+        api_key: 'sk-partial*****1a02',
+        name: 'pay-as-you-go',
+        total_fee: 0,
+        models: [{
+          model_id: 'deepseek/deepseek-v4.1-flash',
+          items: [
+            { key: 'output_peak', usage: { count: 100, unit: 'k/tokens' }, fee: 0 },
+            { key: 'cache_peak', usage: { count: 900, unit: 'k/tokens' }, fee: 0 },
+          ],
+        }],
+      }],
+    },
+  }
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json({ status: true, data: [] }) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json({ code: 0, data: [] }) },
+    { match: '/v1/market/models', respond: () => json(MARKET) },
+    { match: 'cost?type=day', respond: () => json(partialCost) },
+    { match: 'cost?type=month', respond: () => json(partialCost) },
+    { match: '/v3/stat/usage', respond: () => json({ status: true, data: [{ name: 'qiniu/conatus-free', items: [{ key: 'output', unit_name: 'token', unit_size_default: 1000, total: 2 }] }] }) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.equal(rows.length, 1, '部分缺价不该出积分窗口')
+    assert.match(rows[0].display, /今日已用 2000/, '退回 token 口径')
+    assert.equal(rows[0].used, undefined)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('积分：同账号两把 key 前 5 位相同 → 只算自己那把，不串号', async () => {
+  // 我的 key 尾 4 位 1a02；账户里还有一把别人的 key 尾 4 位 2b03，两把前 5 位都是 sk-ab。
+  // 旧逻辑 startsWith(apiKey.slice(0,5)) 只比 'sk-ab' ⇒ 两把都命中，别人的 90k 算进我的 10k。
+  const key = 'sk-abMINEKEYzzzz1a02'
+  const entry = (masked, count) => ({
+    api_key: masked,
+    name: 'n',
+    total_fee: 0,
+    models: [{
+      model_id: 'deepseek/deepseek-v4.1-flash',
+      items: [{ key: 'output_peak', usage: { count, unit: 'k/tokens' }, fee: 0 }],
+    }],
+  })
+  const dayCost = { status: true, data: { api_keys: [entry('sk-abOTHERKEY*****2b03', 90), entry('sk-abMINEKEY*****1a02', 10)] } }
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json({ status: true, data: [] }) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json({ code: 0, data: [] }) },
+    { match: '/v1/market/models', respond: () => json(MARKET) },
+    { match: 'cost?type=day', respond: () => json(dayCost) },
+    { match: 'cost?type=month', respond: () => json(dayCost) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage({ key }, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    // 只算我的 10k token → 10k × ¥0.008/千 = ¥0.08 × 250000 = 2 万积分
+    assert.match(rows[0].display, /今日 2 万 积分（1 万 token）/, '不该把别人的 90k 算进来')
   } finally {
     stub.restore()
   }
