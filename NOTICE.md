@@ -24,7 +24,7 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 协议细节来自对**公开 Web 端点**的实测观察（请求路径、参数、响应结构），
 不是逆向任何客户端二进制，也不分发任何第三方代码。
 
-随包 15 条渠道的协议来源与推理端点（端点按源码实际，`{…}` 表示运行时拼的基址）：
+随包 16 条渠道的协议来源与推理端点（端点按源码实际，`{…}` 表示运行时拼的基址）：
 
 | 渠道 | 归属 | 登录 | 推理端点 |
 |---|---|---|---|
@@ -39,6 +39,7 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 | `marvis` | 腾讯 Marvis | QQ / 微信隔离浏览器 OAuth | `yybadaccess.3g.qq.com/v1/chat/completions`（`Ual-Access-*` 头，无签名） |
 | `today` / `today-intl` | Today（国内 / 国际） | 粘贴会话 Cookie | `{apiBase}/v1/messages` + 轮询（**非** OpenAI 兼容，见下） |
 | `qwenwork-intl` | 千问办公（国际版，qwenwork.ai） | 包装器设备流：浏览器内完成登录，插件轮询取票（对话已真机跑通；整条登录/续期尚未真机验证） | `{gateway}/algo/api/v2/service/pro/sse/agent_chat_generation`（COSY 信封 SSE，`/algo/*` 需 COSY 签名） |
+| `coze` | 扣子 Coze（coze.cn） | 官方 Coze CLI 的 OAuth 客户端 + 设备码（`api.coze.cn/api/permission/oauth2`；整条链路尚未真机验证） | `integration.coze.cn/api/v3/chat/completions`（原生工具调用通道）；project 通道走 `code.coze.cn` 的云端桥接 |
 
 `hub-marvis` 只保留 QQ/微信隔离浏览器 OAuth 与轮换 refresh；
 不包含读取其它进程内存或导入本机登录态的实现。新域名与 OAuth app id 待 maintainer 确认，
@@ -103,6 +104,27 @@ TRAE、Cline、Raccoon、MiniMax Code、ZCode、Gemini 等）本插件**不重�
   `chat` 代理（目录短名 → 完整模型 id）、用量窗口组装。
 - **商标**：七牛云 / Qiniu / Conatus 及其模型名归七牛云及其各自权利人所有。本插件只让用户
   用**自己的账号**访问七牛云已开通的服务。
+
+### 扣子 Coze 渠道（`coze`）— 移植自 magpie-coze-home
+
+- **来源**：npm 包 `magpie-coze-home@0.9.2`（作者 jinghong993，MIT）。它不在
+  magpie-community/plugins 的 registry 里，是独立发布的第三方插件包。
+- **授权**：上游为 MIT，允许复用与再分发，条件是**保留版权声明与许可全文**。原文随包发布：
+  [LICENSES/magpie-coze-home-MIT.txt](./LICENSES/magpie-coze-home-MIT.txt)。
+- **移植范围**：`src/coze/` 下 8 个文件整体 vendor（auth / cli / home / inference / models /
+  project-chat / tool-protocol / usage），保留原实现而不是重写 —— 上游
+  `project-chat.mjs` 有 1400+ 行云端桥接逻辑，重写等于换一个渠道。
+  上游的 `provider.mjs` 是它自己的 magpie 插件形态（provider id `coze-home`），本仓库不 vendor。
+  本仓库新增的是**渠道适配层** `src/coze.mjs`（magpie 的 `{id, displayName, login, refresh,
+  expired, catalog, chat, usage, checkin}` 契约）与 `providerId` 裸写 `coze` 的账号槽隔离。
+- **provider id 冲突**：上游包自己占用的 provider id 是 `coze-home`，与本渠道的 `coze`
+  不同，可以同时安装。本仓库的账号槽识别对裸 `coze` 做**精确匹配**，不会读到 `coze-home`
+  的凭据；反过来，升级到本插件也不会继承 `coze-home` 的登录态，需要在 `coze` 下重登一次。
+- **运行时依赖**：`@coze/cli@0.3.11`（MIT）。扣子只给官方 CLI 发了 OAuth 授权，
+  取客户端标识（`coze config get clientId`）与列 project 都要用它；这也是本仓库唯一的
+  `dependencies`。
+- **商标**：扣子 / Coze 及其模型名归其各自权利人所有。本插件只让用户用**自己的账号**
+  访问其已开通的服务。
 
 ### Today 渠道（`hub-today` / `hub-today-intl`）— 协议移植自 iJetLi/dsh-providers-hub
 

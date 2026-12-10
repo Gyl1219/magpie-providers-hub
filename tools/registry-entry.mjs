@@ -43,6 +43,8 @@ export const SHIPPED_IDS = Object.freeze([
   'hub-today',
   'hub-today-intl',
   'hub-qwenwork-intl',
+  // 扣子：provider id 是**裸** `coze`（渠道自己声明 providerId，不加 hub- 前缀）
+  'coze',
 ])
 
 /** 永不出包的私有渠道（当前没有；机制留着，将来加私有渠道就往这里放）。 */
@@ -55,8 +57,8 @@ export const UNREGISTERED_IDS = Object.freeze(['hub-baizhi'])
 export const NOT_WIRED_IDS = Object.freeze([])
 
 export const SUMMARY = Object.freeze({
-  zh: "十五条供应商一起装：AStudio（讯飞）、Accio（阿里）、LobsterAI、超级麦吉 MagiCrew（国内+国际）、AutoClaw（国内+国际）、Loomy（讯飞）、MonkeyCode（国内+国际）、七牛云 MaaS、腾讯 Marvis、Today（国内+国际）、千问办公 QwenWork。一渠道一供应商（hub-渠道），各自登录、额度、开关与故障转移。AStudio：星火与 DeepSeek，签到送积分；独立插件走 Responses，同积分池。Accio：15 模型按倍率计费。LobsterAI：DeepSeek/GLM/Kimi，可看图。MagiCrew：积分按到期分档。AutoClaw：读桌面登录态或贴 token；导入会轮换 refresh_token，桌面端需重登；不支持网页 OAuth 与短信（用 opencode-autoclaw-auth）；同一积分。Loomy：微信扫码或短信；opencode-loomy-auth 只有短信与粘贴 session；同一积分。MonkeyCode：登录换 Key，三档额度。七牛云：sk- Key 调模型，AK/SK 读用量。Marvis：QQ / 微信隔离浏览器 OAuth，不读内存与登录态；无签到端点；身份句换中性中文（上游拦英文）。Today：贴会话 Cookie；请求留在你的 Today 主对话，也可能进记忆；不支持工具调用，同账号串行；国际站邮箱验证码未实现，只用 Cookie。千问办公国际版：设备流登录，三档模型。适配自 iJetLi/dsh-providers-hub（MIT）。",
-  en: "Fifteen providers in one install: AStudio, Accio, LobsterAI, MagiCrew (CN + Intl), AutoClaw (Intl + CN), Loomy, MonkeyCode (CN + Intl), Qiniu MaaS, Tencent Marvis, Today (CN + Intl), QwenWork (Intl). One provider per channel (hub-<channel>): own sign-in, metering, switch and failover. AStudio: Spark + DeepSeek, daily check-in points; the standalone plugin uses Responses, same pool. Accio: 15 models by multiplier. LobsterAI: DeepSeek/GLM/Kimi, image input. MagiCrew: points banded by expiry. AutoClaw: reads the desktop login or a pasted token; import rotates the one-time refresh token and signs the desktop app out; no web OAuth or SMS (use opencode-autoclaw-auth); one balance. Loomy: WeChat QR or SMS; opencode-loomy-auth has SMS and pasted session; one balance. MonkeyCode: sign-in swaps the key, three quota tiers. Qiniu MaaS: sk- key for inference, optional AK/SK for read-only usage. Marvis: QQ / WeChat OAuth in an isolated browser profile; no process-memory reading or sign-in import; no check-in endpoint; rewrites vendor identity sentences in system messages to neutral Chinese. Today: paste a session cookie; requests stay in your Today conversation and may enter memory; no tool calls, one account serialized; Intl email OTP unimplemented, cookie only. QwenWork Intl: device-flow sign-in, three model tiers. Third-party adapter of iJetLi/dsh-providers-hub (MIT).",
+  zh: "十六条供应商一起装：AStudio（讯飞）、Accio（阿里）、LobsterAI、超级麦吉 MagiCrew（国内+国际）、AutoClaw（国内+国际）、Loomy（讯飞）、MonkeyCode（国内+国际）、七牛云 MaaS、腾讯 Marvis、Today（国内+国际）、千问办公 QwenWork、扣子 Coze。一渠道一供应商，各自登录、额度、开关与故障转移。AStudio：星火与 DeepSeek，签到送积分；独立插件走 Responses，同积分池。Accio：15 模型按倍率计费。LobsterAI：DeepSeek/GLM/Kimi，可看图。MagiCrew：积分按到期分档。AutoClaw：读桌面登录态或贴 token；导入会轮换 refresh_token，桌面端需重登；不支持网页 OAuth 与短信；同一积分。Loomy：微信扫码或短信；同一积分。MonkeyCode：登录换 Key，三档额度。七牛云：sk- Key 调模型，AK/SK 读用量。Marvis：QQ / 微信隔离浏览器 OAuth，不读内存与登录态；无签到端点；身份句换中性中文。Today：贴会话 Cookie；请求留在你的 Today 主对话，也可能进记忆；不支持工具调用，同账号串行；国际站邮箱验证码未实现。千问办公国际版：设备流登录，三档模型。扣子 Coze：官方 CLI 设备码登录；原生工具与云端桥接两条通道；积分批次过期即作废。适配自 iJetLi/dsh-providers-hub（MIT）。",
+  en: "Sixteen providers in one install: AStudio, Accio, LobsterAI, MagiCrew (CN + Intl), AutoClaw (Intl + CN), Loomy, MonkeyCode (CN + Intl), Qiniu MaaS, Tencent Marvis, Today (CN + Intl), QwenWork (Intl), Coze. One provider per channel: own sign-in, metering, switch and failover. AStudio: Spark + DeepSeek, daily check-in points; the standalone plugin uses Responses, same pool. Accio: 15 models by multiplier. LobsterAI: DeepSeek/GLM/Kimi, image input. MagiCrew: points banded by expiry. AutoClaw: reads the desktop login or a pasted token; import rotates the one-time refresh token and signs the desktop app out; no web OAuth or SMS; one balance. Loomy: WeChat QR or SMS; one balance. MonkeyCode: sign-in swaps the key, three quota tiers. Qiniu MaaS: sk- key for inference, optional AK/SK for read-only usage. Marvis: QQ / WeChat OAuth in an isolated browser profile; no memory reading or sign-in import; no check-in endpoint; rewrites vendor identity sentences to neutral Chinese. Today: paste a session cookie; requests stay in your Today conversation and may enter memory; no tool calls, one account serialized; Intl email OTP unimplemented. QwenWork Intl: device-flow sign-in, three model tiers. Coze: device-code sign-in via the official CLI; native tool and cloud-bridge channels; credit batches expire rather than reset. Third-party adapter of iJetLi/dsh-providers-hub (MIT).",
 })
 
 /** 按 package.json 的 files 推出「实际会进包的渠道 id」（含多站点渠道的拆分）。 */
@@ -76,6 +78,10 @@ export function shippedIdsFromPackage(pkg = readPackage()) {
     if (!existsSync(join(root, 'src', `${base}.mjs`))) continue
     const channelFile = CHANNEL_FILES.has(base)
     if (!channelFile) continue
+    if (BARE_CHANNEL_FILES.has(base)) {
+      ids.add(base)
+      continue
+    }
     for (const id of multi[base] ?? [base]) ids.add(`hub-${id}`)
   }
   return [...ids].sort()
@@ -84,8 +90,15 @@ export function shippedIdsFromPackage(pkg = readPackage()) {
 /** src/ 下**导出渠道对象**的文件名（多站点渠道按一个文件两渠道处理）。 */
 const CHANNEL_FILES = new Set([
   'astudio', 'accio', 'lobsterai', 'magicrew', 'autoclaw', 'loomy', 'monkeycode', 'qiniu',
-  'today', 'marvis', 'baizhi', 'qwenwork-intl',
+  'today', 'marvis', 'baizhi', 'qwenwork-intl', 'coze',
 ])
+
+/**
+ * 这些渠道文件的 provider id **不带** `hub-` 前缀（渠道自己声明 providerId）。
+ * 目前只有扣子：用户拍板裸写 `coze`，账号槽由 shared.mjs 的
+ * OWN_BARE_PROVIDER_IDS 精确匹配（不吞第三方包 magpie-coze-home 的 `coze-home`）。
+ */
+const BARE_CHANNEL_FILES = new Set(['coze'])
 
 function readPackage() {
   const path = join(root, 'package.json')
@@ -132,10 +145,10 @@ export function assertSummary(summary = SUMMARY) {
 }
 
 /** 摘要第一句的固定开头（REGISTRY_PR.md 的检查从这里取，不再各写一份）。 */
-export const ZH_HEAD = '十五条供应商一起装'
+export const ZH_HEAD = '十六条供应商一起装'
 /** 总览句里必须出现的渠道名（多站点渠道按显示名检查一次）。 */
 const OVERVIEW_NAMES = Object.freeze([
-  'AStudio', 'Accio', 'LobsterAI', 'MagiCrew', 'AutoClaw', 'Loomy', 'MonkeyCode', '七牛云', 'Marvis', 'Today', 'QwenWork',
+  'AStudio', 'Accio', 'LobsterAI', 'MagiCrew', 'AutoClaw', 'Loomy', 'MonkeyCode', '七牛云', 'Marvis', 'Today', 'QwenWork', 'Coze',
 ])
 
 /** registry.json 条目（可直接粘）。 */

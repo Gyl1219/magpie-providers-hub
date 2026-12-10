@@ -1,7 +1,7 @@
 {
   "name": "magpie-providers-hub",
-  "version": "0.13.20",
-  "description": "magpie-providers-hub 的第三方 Magpie 适配：十五家供应商（AStudio / Accio / LobsterAI / MagiCrew×2 / AutoClaw×2 / Loomy / MonkeyCode×2 / 七牛云 MaaS / 腾讯 Marvis / Today×2 / 千问办公（国际版）），各自登录、额度与开关",
+  "version": "0.13.21",
+  "description": "magpie-providers-hub 的第三方 Magpie 适配：十六家供应商（AStudio / Accio / LobsterAI / MagiCrew×2 / AutoClaw×2 / Loomy / MonkeyCode×2 / 七牛云 MaaS / 腾讯 Marvis / Today×2 / 千问办公（国际版）/ 扣子 Coze），各自登录、额度与开关",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
@@ -62,6 +62,17 @@
     "src/today.mjs",
     "src/today-intl.mjs",
     "tests/today.test.mjs",
+    "src/coze.mjs",
+    "src/coze/auth.mjs",
+    "src/coze/cli.mjs",
+    "src/coze/home.mjs",
+    "src/coze/inference.mjs",
+    "src/coze/models.mjs",
+    "src/coze/project-chat.mjs",
+    "src/coze/tool-protocol.mjs",
+    "src/coze/usage.mjs",
+    "tests/coze.test.mjs",
+    "LICENSES/magpie-coze-home-MIT.txt",
     "LICENSES/opencode-qiniu-auth-MIT.txt"
   ],
   "keywords": [
@@ -89,6 +100,9 @@
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
+  },
+  "dependencies": {
+    "@coze/cli": "0.3.11"
   },
   "magpie": {
     "icon": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='1' y='1' width='30' height='30' rx='8' fill='%230f172a'/%3E%3Ccircle cx='16' cy='16' r='3.2' fill='%2338bdf8'/%3E%3Ccircle cx='16' cy='6.5' r='2.1' fill='%2322d3ee'/%3E%3Ccircle cx='24.4' cy='11.25' r='2.1' fill='%2334d399'/%3E%3Ccircle cx='24.4' cy='20.75' r='2.1' fill='%23fbbf24'/%3E%3Ccircle cx='16' cy='25.5' r='2.1' fill='%23f472b6'/%3E%3Ccircle cx='7.6' cy='20.75' r='2.1' fill='%23a78bfa'/%3E%3Ccircle cx='7.6' cy='11.25' r='2.1' fill='%23fb7185'/%3E%3Cg stroke='%2364748b' stroke-width='1.1' opacity='.85'%3E%3Cpath d='M16 9.6v3.2M22.8 12.4l-4 2.4M22.8 19.6l-4-2.4M16 22.4v-3.2M9.2 19.6l4-2.4M9.2 12.4l4 2.4'/%3E%3C/g%3E%3C/svg%3E",

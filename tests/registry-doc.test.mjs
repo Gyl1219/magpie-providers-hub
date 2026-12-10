@@ -21,21 +21,21 @@ import { dirname } from 'node:path'
 const here = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(here, '..')
 
-const { SHIPPED_IDS, SUMMARY, UNREGISTERED_IDS, PRIVATE_IDS, NOT_WIRED_IDS, shippedIdsFromPackage, assertShippedIds, assertSummary } =
+const { SHIPPED_IDS, SUMMARY, UNREGISTERED_IDS, PRIVATE_IDS, NOT_WIRED_IDS, ZH_HEAD, shippedIdsFromPackage, assertShippedIds, assertSummary } =
   await import('../tools/registry-entry.mjs')
 const { checkRegistryDoc } = await import('../tools/check-registry-doc.mjs')
 const { PROVIDER_IDS } = await import('../src/aggregate.mjs')
 
 const readRegistryDoc = () => readFileSync(join(ROOT, 'REGISTRY_PR.md'), 'utf8')
 
-test('package.json 的 files 实推渠道 == SHIPPED_IDS（15 条，不多不少）', () => {
+test('package.json 的 files 实推渠道 == SHIPPED_IDS（16 条，不多不少）', () => {
   const shipped = shippedIdsFromPackage()
   assert.deepEqual(assertShippedIds(shipped), [], 'files 与 SHIPPED_IDS 不一致')
   assert.equal(shipped.length, SHIPPED_IDS.length)
-  assert.equal(SHIPPED_IDS.length, 15)
+  assert.equal(SHIPPED_IDS.length, 16)
 })
 
-test('只复制 package.json files 的发布目录：有 marvis / qwenwork-intl、缺 baizhi 也能加载，且恰好 15 条', () => {
+test('只复制 package.json files 的发布目录：有 marvis / qwenwork-intl / coze、缺 baizhi 也能加载，且恰好 16 条', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'magpie-hub-files-'))
   try {
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
@@ -111,7 +111,9 @@ test('反向验证：改坏副本必须报错（断言不是永远通过）', ()
   assert.notDeepEqual(checkRegistryDoc(readRegistryDoc(), { shippedIds: shipped, summary: tampered }), [])
 
   // ② 摘要开头换成别的 → 报开头总览；防冒名文案也必须被拒绝
-  const headless = { zh: SUMMARY.zh.replace('十五条供应商一起装', '本包是'), en: SUMMARY.en }
+  //    开头判据只从 ZH_HEAD 取，不在这里另写一份「十五条/十六条」，否则每次加渠道都要改两处。
+  const headless = { zh: SUMMARY.zh.replace(ZH_HEAD, '本包是'), en: SUMMARY.en }
+  assert.notEqual(headless.zh, SUMMARY.zh, `摘要开头不是「${ZH_HEAD}」，替换没生效`)
   assert.ok(assertSummary(headless).some((p) => p.includes('开头')))
   const badgeFirst = { zh: `绿标必须是「magpie 社区」。${SUMMARY.zh}`, en: SUMMARY.en }
   assert.ok(assertSummary(badgeFirst).some((p) => p.includes('徽标')))

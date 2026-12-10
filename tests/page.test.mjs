@@ -11,6 +11,7 @@ import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { OWN_BARE_PROVIDER_IDS } from '../src/shared.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => readFileSync(join(ROOT, p), 'utf8')
@@ -207,9 +208,17 @@ test('快照模块：写入内容绝不含凭据（token/secret/ak/sk）', async
     const obj = JSON.parse(body)
     assert.ok(Array.isArray(obj.channels))
     assert.ok(obj.channels.length >= 7, '至少七条，实际：' + obj.channels.length)
-    // 每条渠道都标着自己的供应商 id（页面上「关掉哪个会关掉它」）
-    assert.ok(obj.channels.every((c) => typeof c.provider === 'string' && c.provider.startsWith('hub-')),
-      `渠道行缺 provider 字段：${JSON.stringify(obj.channels.map((c) => c.provider))}`)
+    // 每条渠道都标着自己的供应商 id（页面上「关掉哪个会关掉它」）。
+    // 默认必须是 hub- 前缀；裸 id 只允许出现在 OWN_BARE_PROVIDER_IDS 白名单里（当前仅 coze）。
+    const providerOf = (c) => c.provider
+    assert.ok(
+      obj.channels.every(
+        (c) =>
+          typeof providerOf(c) === 'string' &&
+          (providerOf(c).startsWith('hub-') || OWN_BARE_PROVIDER_IDS.includes(providerOf(c))),
+      ),
+      `渠道行缺 provider 字段：${JSON.stringify(obj.channels.map(providerOf))}`,
+    )
   } finally {
     delete process.env.DSH_HUB_SNAPSHOT_PATH
     process.env.USERPROFILE = home

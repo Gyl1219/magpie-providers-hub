@@ -27,6 +27,10 @@
 - 各渠道凭据独立于原项目存储（`~/.config/magpie/<channel>-credential.json`）
 - 不读取原项目的凭据库、不依赖原项目桌面版是否运行
 
+唯一的例外是 `coze` 渠道：它不是从原项目移植的，而是 vendor 了另一个独立 MIT 包
+`magpie-coze-home@0.9.2` 的实现（`src/coze/`，许可与署名见
+[NOTICE.md](./NOTICE.md) 与 [LICENSES/magpie-coze-home-MIT.txt](./LICENSES/magpie-coze-home-MIT.txt)）。
+
 因此这里没有 `UPSTREAM_SYNC.md` —— 没有要同步的上游代码树。
 
 ## 无法独立实现的部分

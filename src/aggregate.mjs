@@ -70,6 +70,8 @@ const lazyChannels = {
   'monkeycode-intl': './monkeycode.mjs',
   baizhi: './baizhi.mjs',
   'qwenwork-intl': './qwenwork-intl.mjs',
+  // 扣子：providerId 裸写 `coze`（渠道自己声明，见 src/coze.mjs）
+  coze: './coze.mjs',
 }
 const lazyLoaded = {}
 for (const [name, rel] of Object.entries(lazyChannels)) {
@@ -131,10 +133,25 @@ const CHANNELS = [
   todayChannel, todayIntlChannel,
   ...(lazyLoaded.baizhi ? [lazyLoaded.baizhi] : []),
   ...(lazyLoaded['qwenwork-intl'] ? [lazyLoaded['qwenwork-intl']] : []),
+  ...(lazyLoaded.coze ? [lazyLoaded.coze] : []),
 ]
 
-/** 供应商 id / 显示名（一个渠道一个供应商）。 */
-export const providerIdOf = (channel) => `${HUB_PREFIX}${channel.id}`
+/**
+ * 供应商 id / 显示名（一个渠道一个供应商）。
+ *
+ * 默认 `hub-<渠道 id>`（AGENTS.md:157）。渠道可以显式声明 `providerId` 覆盖它 ——
+ * 目前只有 `coze` 走裸 id（维护者未反对用裸 id，理由写在 src/coze.mjs 文件头）。
+ *
+ * ⚠️ 一旦发布就不能再改：模型名 `<provider-id>/<model>` 与账号槽 `<provider>/<account>`
+ *    都按它认领，改名 = 已登录的账号集体掉线。
+ * ⚠️ 覆盖值仍必须是 ASCII 小写字母/数字/连字符：magpie 的 internal/provider 用 Slug
+ *    校验 id，中文或大写直接报 `provider id must be lowercase letters, digits and dashes`。
+ */
+export const providerIdOf = (channel) => {
+  const explicit = channel?.providerId
+  if (typeof explicit === 'string' && explicit !== '') return explicit
+  return `${HUB_PREFIX}${channel.id}`
+}
 export const providerNameOf = (channel) => PROVIDER_NAME_OVERRIDES[channel.id] ?? channel.displayName
 export const PROVIDER_IDS = CHANNELS.map(providerIdOf)
 

@@ -21,16 +21,21 @@ Magpie / OpenCode 供应商插件 —— 把 **DSH Providers Hub 里的渠道**�
 **不依赖 DSH**，不依赖 DSH 桌面版是否运行：登录、续期（渠道支持时）、模型目录、请求转发
 全部在插件内完成。
 
-## 形态：一个插件，十五条随包供应商（+ 本机按需渠道）
+## 形态：一个插件，十六条随包供应商（+ 本机按需渠道）
 
-**装一次，Magpie 里出现十五条供应商**，一个渠道一条：
+**装一次，Magpie 里出现十六条供应商**，一个渠道一条：
 
 ```
 hub-astudio   hub-accio   hub-lobsterai   hub-magicrew   hub-magicrew-intl
 hub-autoclaw   hub-autoclaw-cn   hub-loomy   hub-monkeycode
 hub-monkeycode-intl   hub-qiniu   hub-marvis   hub-today   hub-today-intl
-hub-qwenwork-intl
+hub-qwenwork-intl   coze
 ```
+
+扣子是**唯一不戴 `hub-` 前缀的供应商**（id 裸写 `coze`，理由见「coze（扣子 Coze）」一节）：
+`hub-` 是本仓为了不与社区独立包抢 provider id 而自定的约定，magpie 核心只要求 id 是
+小写字母/数字/连字符。裸 `coze` 的账号槽由 `src/shared.mjs` 的 `OWN_BARE_PROVIDER_IDS`
+**精确匹配**，不会读到第三方包 `magpie-coze-home` 的 `coze-home` 槽。
 
 千问办公（国际版）自本条起**接回 5 处注册点并随包发售**：`hub-qwenwork-intl` 会出现在
 `PROVIDER_IDS` 里，`files` 同时带上主模块与其 COSY 签名模块 `src/qwenwork-intl-cosy.mjs`。
@@ -87,7 +92,7 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 
 ## 当前渠道
 
-**随包 15 条**（下表前 15 行）+ 1 条本机按需（`baizhi`，末行，不随包）。
+**随包 16 条**（下表前 16 行）+ 1 条本机按需（`baizhi`，末行，不随包）。
 
 | 渠道 id | 供应商 id | 归属 | 登录方式 | 模型 | 续期 |
 |---|---|---|---|---|---|
@@ -106,6 +111,7 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 | `today` | `hub-today` | Today 国内站（todayai.cn） | 粘贴会话 Cookie | `/v1/pricing/status`（+ `PUT /v1/pricing/model-option`） | ❌ 无 refresh 端点（Cookie 换短命 JWT，到期重贴） |
 | `today-intl` | `hub-today-intl` | Today 国际站（today.ai） | 同上（账号与 Cookie 完全独立） | 同上 | ❌ 同左 |
 | `qwenwork-intl` | `hub-qwenwork-intl` | 千问办公（国际版，qwenwork.ai） | 包装器设备流（浏览器内完成登录，插件轮询取票；**对话已真机跑通，整条登录/续期尚未真机验证**） | `/algo/api/v2/model/list`（COSY 签名） | ✅ `deviceToken/refresh`（包装器 client，轮换落槽；⚠️ 续期仅过 mock） |
+| `coze` | `coze`（裸 id） | 扣子 Coze（coze.cn） | 官方 Coze CLI 的 OAuth 客户端 + 设备码（浏览器确认后插件轮询取票；**整条链路尚未真机验证**） | 远端目录（失败退 14 条兜底表） | ✅ `/api/permission/oauth2/token`（refresh_token 轮换，落槽） |
 | `baizhi` | `hub-baizhi` | 百智云（BaiZhiCloud，本机按需） | 粘贴 API Key（sk-…）| `/api/anthropic/v1/models`（Anthropic 协议） | ❌ 静态 Key 无续期（长期有效） |
 
 ### baizhi（百智云，**本机按需、不随包**）
@@ -117,6 +123,35 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 读积分与领每日临时积分（Cap PoW 本地求解，`claimed:false` 靠钱包复核定语义）。
 粘贴格式 `sk-…`，高级用法 `sk-…|cookie串` 直通积分面板。已知 15 个模型
 （deepseek-v4 系全 1M 窗口；未知模型不编能力），服务级上下文硬上限 1,048,576。
+
+### coze（扣子 Coze）
+
+**唯一不带 `hub-` 前缀的供应商**：渠道 id `coze`、provider id 裸写 `coze`、显示名「扣子 Coze」。
+
+- **为什么裸写**：`hub-` 是本仓自定约定（`src/aggregate.mjs` 的 `HUB_PREFIX`），目的是
+  不与社区独立包抢 provider id。magpie 核心只硬校验 `id == Slug(id)`（小写字母/数字/连字符），
+  裸 `coze` 合法。npm 上的第三方包 `magpie-coze-home` 占用的是 `coze-home`，不冲突。
+- **账号槽隔离**：`src/shared.mjs` 的 `OWN_BARE_PROVIDER_IDS = ['coze']` 是**精确匹配**
+  （`coze` 或 `coze#…`），绝不 `startsWith('coze')` —— 否则会把 `coze-home` 的槽读进来，
+  那是别人的凭据（PR #502 审核第 3 条）。因此**第三方包的登录态不会继承**，需要在
+  `coze` 下重新登一次，属预期。
+- **登录**：扣子只给官方 CLI 发了 OAuth 授权（自造 client_id 一律 `invalid_client`），
+  所以这里调用官方 `@coze/cli` 拿客户端标识（`coze config get clientId`，必须以
+  `.app.coze` 结尾），再走 `https://api.coze.cn/api/permission/oauth2` 的设备码：
+  插件给出确认链接 → 用户在浏览器确认 → 插件轮询 token。
+- **续期**：`oauth2/token` 的 `refresh_token` grant；refresh_token 会轮换，换完立刻落槽。
+- **两条通道**：`integration`（`https://integration.coze.cn`，原生工具调用）与 `project`
+  （`code.coze.cn` 云端桥接），按模型目录登记的通道分流。
+- **模型**：远端目录（`code.coze.cn` 的 model_list）拉不到时退 14 条兜底表
+  （GLM / Kimi / DeepSeek / Doubao / Qwen / MiniMax），**绝不返回空目录**。
+- **额度**：`www.coze.cn/api/marketplace/trade/credit/*` 读积分余额与批次，批次按过期
+  时间作废（窗口用 `runsOutAt`，不是 `resetsAt`）；无签到端点，`checkin()` 恒 `inactive`。
+- **运行时依赖**：这是本仓唯一的 `dependencies` —— `@coze/cli@0.3.11`（MIT），
+  既用于登录取 clientId，也用于列 project（云端桥接通道要 project_id）。
+- **来源与许可**：移植自 npm 包 `magpie-coze-home@0.9.2`（作者 jinghong993，MIT），
+  原包 LICENSE 全文随包（`LICENSES/magpie-coze-home-MIT.txt`），署名见 NOTICE.md。
+- **未验证边界（如实标注）**：登录、目录、对话、额度都只过了注入式单测，
+  **没有真机跑通**；`@coze/cli` 缺失时登录会直接报错而不是静默失败。
 
 ### autoclaw / autoclaw-cn（AutoClaw 国际版 / 国内版）
 
@@ -490,8 +525,11 @@ provider id**，两条路线可以同时装、同时用。
 3. 在 `index.mjs` 加一个 `export const Hub<名字>Plugin = makeHubPlugin(channel)` + 塞进 `HUB_PLUGINS`
 
 ⚠️ 入口模块里**每个函数导出都是一个供应商**：工厂/工具函数不能从 `index.mjs` 导出。
-供应商 id 自动是 `hub-<渠道 id>`，显示名默认取渠道的 `displayName`（可在
-`PROVIDER_NAME_OVERRIDES` 覆盖）。
+供应商 id 默认是 `hub-<渠道 id>`，显示名默认取渠道的 `displayName`（可在
+`PROVIDER_NAME_OVERRIDES` 覆盖）。要裸 id 就在渠道对象上写 `providerId`（如扣子的
+`providerId: 'coze'`），并把它登记进 `src/shared.mjs` 的 `OWN_BARE_PROVIDER_IDS`，
+否则它的账号槽读不到、`tests/aggregate.test.mjs` 也会红。
+如果渠道需要额外的运行时依赖，记得同时改 `package.json` 的 `dependencies` 与 `files`。
 
 ## 测试
 
@@ -518,7 +556,7 @@ src/aggregate.mjs          供应商工厂：makeHubPlugin(channel)、模块级�
 src/shared.mjs             凭据存取、信封解析、到期分档
 src/login-security.mjs     loopback 登录页的同源校验（token + Origin 双判据）
 
-# 渠道（随包 15 条）
+# 渠道（随包 16 条）
 src/astudio.mjs            讯飞 AStudio（极验 + 短信 / 密码 / 微信，本地载体页）
 src/accio.mjs              Accio Work（阿里，OAuth PKCE + 工具分片合并）
 src/lobsterai.mjs          LobsterAI（有道，信封 + 裸 SSE 对话）
@@ -536,6 +574,12 @@ src/today.mjs              Today 国内版（todayai.cn，粘贴 Cookie）
 src/today-intl.mjs         Today 国际版（today.ai，粘贴 Cookie）
 src/qwenwork-intl.mjs      千问办公（国际版，设备流登录 / COSY 信封解包）
 src/qwenwork-intl-cosy.mjs 千问办公国际站的 COSY 签名（chat/catalog）
+src/coze.mjs               扣子 Coze 适配层（渠道契约：login / catalog / chat / usage）
+src/coze/*.mjs             扣子上游实现（auth / cli / home / inference / models /
+                           project-chat / tool-protocol / usage，共 8 个文件，移植自
+                           magpie-coze-home@0.9.2，MIT；上游的 provider.mjs 是它自己的
+                           magpie 插件形态，未 vendor）
+LICENSES/magpie-coze-home-MIT.txt  扣子上游的 LICENSE 全文
 
 # 本机按需（不在 package.json 的 files 里，装了包也没有）
 src/baizhi.mjs             百智云（Anthropic 协议，粘贴 sk-）

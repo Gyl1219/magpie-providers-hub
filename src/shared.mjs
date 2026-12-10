@@ -91,14 +91,27 @@ export function magpieAuthPath() {
   return process.env.DSH_HUB_AUTH_PATH ?? join(storeDir(), 'plugin-auth.json')
 }
 
-/** 本插件自己的账号槽前缀（`hub-<ch>` 与 0.3.x 的 `providers-hub*`）—— 见 isOwnSlotKey。 */
+/**
+ * 不走 `hub-` 前缀的**自有**供应商 id（渠道对象里显式写了 `providerId` 的那些）。
+ *
+ * 目前只有 `coze`：维护者未反对用裸 id，用户拍板用 `coze` 而不是 `hub-coze`。
+ * 裸 id 的代价是失去「靠前缀认出这条是不是本仓的」这条捷径，所以这张表必须显式列。
+ *
+ * ⚠️ 表里多一条 → 必须有渠道声明 `providerId: <同一个 id>`，否则那个槽永远读不到
+ *    （登录态显示「未登录」，旁路凭据其实还在）。`tests/aggregate.test.mjs` 交叉核对。
+ * ⚠️ 匹配**只认整 id 与 `#slot`**，绝不 `startsWith(id)` 一把梭 —— 裸 `coze` 会因此
+ *    把第三方包 `magpie-coze-home` 的槽 `coze-home` 一起吞进来，那是别人的凭据
+ *    （PR #502 审核第 3 条红线）。
+ */
+export const OWN_BARE_PROVIDER_IDS = Object.freeze(['coze'])
 
 /**
  * 这个 key 是不是本插件的槽。
  *
- * 认三种形态：
+ * 认四种形态：
  *   `hub-<渠道>` / `hub-<渠道>#<slot>`   —— v0.4.0 起的槽
  *   `providers-hub` / `providers-hub#<slot>` —— v0.3.x 聚合形态的旧槽（迁移用）
+ *   `<裸 id>` / `<裸 id>#<slot>`         —— OWN_BARE_PROVIDER_IDS 里的显式覆盖
  *
  * ⚠️ 别写成 `key.startsWith(p + '-')` 一把梭：`hub-` 后面直接跟渠道名
  *    （`hub-astudio`），没有第二个分隔符 —— 那样写会把所有自己的槽全漏掉
@@ -108,7 +121,11 @@ function isOwnSlotKey(key) {
   const k = String(key ?? '')
   if (k.startsWith('hub-')) return true
   if (k === 'providers-hub') return true
-  return k.startsWith('providers-hub#') || k.startsWith('providers-hub-')
+  if (k.startsWith('providers-hub#') || k.startsWith('providers-hub-')) return true
+  for (const id of OWN_BARE_PROVIDER_IDS) {
+    if (k === id || k.startsWith(`${id}#`)) return true
+  }
+  return false
 }
 
 /**

@@ -56,7 +56,7 @@ import { dirname, join } from 'node:path'
  */
 const here = dirname(fileURLToPath(import.meta.url))
 const lazy = {}
-for (const name of ['lingxi', 'marvis', 'marvis-private', 'doubaowork', 'dola', 'qiniu', 'loomy', 'monkeycode', 'baizhi', 'qwenwork-intl']) {
+for (const name of ['lingxi', 'marvis', 'marvis-private', 'doubaowork', 'dola', 'qiniu', 'loomy', 'monkeycode', 'baizhi', 'qwenwork-intl', 'coze']) {
   const file = join(here, 'src', `${name}.mjs`)
   if (existsSync(file)) {
     try {
@@ -92,6 +92,8 @@ export const HubQwenworkIntlPlugin = lazy['qwenwork-intl'] ? makeHubPlugin(lazy[
 // Today 国内 / 国际（cookie 型，随包发布）：两站账号/Cookie/配额独立，两条供应商
 export const HubTodayPlugin = makeHubPlugin(todayChannel)
 export const HubTodayIntlPlugin = makeHubPlugin(todayIntlChannel)
+// 扣子 Coze（设备码登录 + 官方 CLI clientId）；providerId 裸写 `coze`（渠道自己声明）
+export const HubCozePlugin = lazy.coze ? makeHubPlugin(lazy.coze.cozeChannel) : undefined
 
 /** provider id → 插件函数（测试用；**对象**导出不会被 magpie 当插件）。 */
 export const HUB_PLUGINS = {
@@ -115,6 +117,7 @@ export const HUB_PLUGINS = {
   HubTodayIntlPlugin,
   ...(HubBaizhiPlugin === undefined ? {} : { HubBaizhiPlugin }),
   ...(HubQwenworkIntlPlugin === undefined ? {} : { HubQwenworkIntlPlugin }),
+  ...(HubCozePlugin === undefined ? {} : { HubCozePlugin }),
 }
 
 // ⚠️ 只导出**数组/对象**这类非函数值（测试用）。函数导出 = 一个供应商，别乱加。

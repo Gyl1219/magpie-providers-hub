@@ -9,11 +9,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HUB_PLUGINS, REGISTERED_CHANNELS, PROVIDER_IDS } from '../index.mjs'
 import { tierSummarize, providerIdOf, providerNameOf } from '../src/aggregate.mjs'
+import { OWN_BARE_PROVIDER_IDS, readOwnAuthEntries } from '../src/shared.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -30,7 +32,21 @@ test('每个实例只注册自己那一条（随包必备 + 本机按需渠道�
   // 数量随环境变（本机多出按需渠道）；发布包恒为 SHIPPED_IDS 的 14 条。
   assert.equal(PROVIDER_IDS.length, REGISTERED_CHANNELS.length, '每个渠道一个供应商')
   assert.equal(new Set(PROVIDER_IDS).size, PROVIDER_IDS.length, '供应商 id 必须唯一')
-  for (const id of PROVIDER_IDS) assert.match(id, /^hub-[a-z0-9-]+$/, `供应商 id 必须是 ASCII：${id}`)
+  // 供应商 id 必须是 ASCII 小写字母/数字/连字符（magpie 的 internal/provider 用 Slug 校验）。
+  // 默认必须带 `hub-` 前缀；显式声明 providerId 的渠道（目前只有裸 `coze`）必须登记在
+  // shared.mjs 的 OWN_BARE_PROVIDER_IDS 里，否则它的账号槽读不到自己的登录态。
+  for (const channel of REGISTERED_CHANNELS) {
+    const id = providerIdOf(channel)
+    assert.match(id, /^[a-z0-9-]+$/, `供应商 id 必须是 ASCII 小写：${id}`)
+    if (channel.providerId === undefined) {
+      assert.match(id, /^hub-[a-z0-9-]+$/, `未显式声明 providerId 的渠道必须用 hub- 前缀：${id}`)
+    } else {
+      assert.ok(
+        OWN_BARE_PROVIDER_IDS.includes(id),
+        `显式 providerId「${id}」必须登记在 src/shared.mjs 的 OWN_BARE_PROVIDER_IDS，否则读不到自己的账号槽`,
+      )
+    }
+  }
   for (const [exportName, makePlugin] of Object.entries(HUB_PLUGINS)) {
     const plugin = await makePlugin({}, {})
     const cfg = {}
@@ -423,4 +439,39 @@ test('loader.fetch：没声明视频/图片能力的渠道对这类路径明确 
     assert.equal(response.status, 404, path)
     assert.match((await response.json()).error.message, /不支持/)
   }
+})
+
+test('账号槽归属：裸 coze 认自己，但绝不吞第三方包的 coze-home', async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'dsh-slot-'))
+  const authPath = join(sandbox, 'plugin-auth.json')
+  const previous = process.env.DSH_HUB_AUTH_PATH
+  writeFileSync(authPath, JSON.stringify({
+    coze: { type: 'success', channel: 'coze', accessToken: 'ours' },
+    'coze#2': { type: 'success', channel: 'coze', accessToken: 'ours-2' },
+    'coze-home': { type: 'success', channel: 'coze-home', accessToken: 'not-ours' },
+    'hub-astudio': { type: 'success', channel: 'astudio', accessToken: 'ours-3' },
+  }))
+  process.env.DSH_HUB_AUTH_PATH = authPath
+  try {
+    // ① 裸 id 精确匹配：整 id 与 `#slot` 都算自己的
+    const cozeKeys = readOwnAuthEntries({ providerId: 'coze' }).map((entry) => entry.key).sort()
+    assert.deepEqual(cozeKeys, ['coze', 'coze#2'])
+
+    // ② 别人的槽连值都不碰：`coze-home` 是第三方包 magpie-coze-home 的，即使 withValue 也不得读入
+    const all = readOwnAuthEntries({ withValue: true }).map((entry) => entry.key)
+    assert.ok(!all.includes('coze-home'), '第三方包的 coze-home 凭据不得被读入')
+    assert.ok(all.includes('hub-astudio'), 'hub- 前缀的槽仍要认')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HUB_AUTH_PATH
+    else process.env.DSH_HUB_AUTH_PATH = previous
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+})
+
+test('providerIdOf：显式 providerId 覆盖 hub- 前缀，且覆盖值必须 ASCII 小写', () => {
+  assert.equal(providerIdOf({ id: 'coze', providerId: 'coze', displayName: '扣子 Coze' }), 'coze')
+  assert.equal(providerIdOf({ id: 'coze', displayName: '扣子 Coze' }), 'hub-coze')
+  assert.equal(providerIdOf({ id: 'astudio', providerId: '', displayName: 'x' }), 'hub-astudio')
+  // 覆盖值进模型名与账号槽 key：非 ASCII 小写直接不许出现（magpie 侧 Slug 校验会拒）
+  for (const id of OWN_BARE_PROVIDER_IDS) assert.match(id, /^[a-z0-9-]+$/, `裸 id 必须 ASCII 小写：${id}`)
 })
