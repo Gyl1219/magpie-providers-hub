@@ -559,3 +559,33 @@ test('expired：expires_at 字符串能解析；无 expires 不凭猜测判过�
   assert.equal(loomyChannel.expired({}), false, '无到期字段 → 拿去试（服务端 100002 能识别）')
 })
 
+// ── 目录：#32 视频/图片模型进对应列表 ────────────────────────────────────
+test('catalog：type=video/image 的行保留，capabilities.output 写 video/image（#32）', async () => {
+  const stub = stubFetch([{
+    match: '/models',
+    respond: () => json({ object: 'list', data: [
+      catalogRow({ id: 'seedance-2-0', type: 'video', name: 'Seedance 2.0', input_modalities: ['text', 'image'] }),
+      catalogRow({ id: 'doubao-seedream-5-lite', type: 'image', name: 'Seedream 5 Lite', input_modalities: ['text', 'image'] }),
+      catalogRow({ id: 'plain-chat', type: 'chat', name: 'Plain Chat', input_modalities: ['text'] }),
+      catalogRow({ id: 'emb', type: 'embedding', name: 'Nope' }),
+    ] }),
+  }])
+  try {
+    const models = await loomyChannel.catalog({ access_token: 'AT' })
+    const v = models['seedance-2-0']
+    assert.ok(v, '视频模型被保留')
+    assert.equal(v.capabilities.output.video, true, '输出 video 位')
+    assert.equal(v.capabilities.output.text, false)
+    assert.equal(v.capabilities.input.image, true)
+    assert.deepEqual(v.modalities.output, ['video'])
+    assert.equal(v.tool_call, false, '视频模型不是聊天模型')
+    const img = models['doubao-seedream-5-lite']
+    assert.ok(img, '图片模型被保留')
+    assert.equal(img.capabilities.output.image, true)
+    assert.equal(img.capabilities.output.video, false)
+    assert.deepEqual(img.modalities.output, ['image'])
+    assert.equal(models['plain-chat'].capabilities.output, undefined, 'chat 分支保持原样（未加 output）')
+    assert.equal(models['plain-chat'].tool_call, true)
+    assert.equal(Object.hasOwn(models, 'emb'), false, 'embedding 等类型不进目录')
+  } finally { stub.restore() }
+})

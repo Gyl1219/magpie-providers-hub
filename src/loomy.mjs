@@ -448,6 +448,24 @@ const contextWindowOf = (modelId, declared) =>
 const supportsImageOf = (modelId, declared) =>
   IMAGE_OVERRIDES.has(catalogKey(modelId)) || declared
 
+/**
+ * 本渠道目录里认的行类型（#32）：chat / image / video。
+ * 上游 2026-11 起 /models 的扁平行带 `type`；视频（Seedance）/图片（Seedream）模型
+ * 必须写进 capabilities.output.{video,image} —— magpie 的视频/图片模型选择器只认这两个位，
+ * 只写 text 会让它们进不了选择器（yetone #32 / 社区 loomy 0.1.16 同因修复）。
+ */
+const LOOMY_ROW_TYPES = ['chat', 'image', 'video']
+/** 按行类型给出 capabilities.output（magpie 判定「能产出什么」的位）。 */
+const outputCapabilitiesOf = (type) => ({
+  text: type === 'chat',
+  image: type === 'image',
+  audio: false,
+  video: type === 'video',
+  pdf: false,
+})
+/** 按行类型给出 modalities.output（OpenCode 配置形态，与 capabilities 一致）。 */
+const outputModalitiesOf = (type) => (type === 'image' ? ['image'] : type === 'video' ? ['video'] : ['text'])
+
 async function fetchCatalogOne(credential) {
   const r = await fetch(`${API_BASE}/models`, {
     headers: { Accept: 'application/json', token: credential.access_token },
@@ -472,11 +490,46 @@ async function fetchCatalogOne(credential) {
   for (const row of rows) {
     if (typeof row !== 'object' || row === null || Array.isArray(row)) continue
     const id = typeof row.id === 'string' ? row.id.trim() : ''
-    if (id.length === 0 || row.type !== 'chat') continue // 判据是 type==='chat'（不是 output_modalities）
+    if (id.length === 0) continue
+    // 行类型决定产出什么：#32 起 chat / image / video 都保留（其余类型不是本渠道能力）。
+    const type = (typeof row.type === 'string' && row.type.trim() !== '') ? row.type.trim().toLowerCase() : 'chat'
+    if (!LOOMY_ROW_TYPES.includes(type)) continue
     const display = splitRate(row.name ?? '').name
     const rate = splitRate(row.name ?? '').rate
     const declaredContext = Number(row.context_length)
     const declaredOutput = Number(row.max_output_tokens)
+    const inputModalities = Array.isArray(row.input_modalities)
+      ? row.input_modalities.map((m) => String(m).toLowerCase())
+      : []
+    const limit = {
+      context: contextWindowOf(id, Number.isFinite(declaredContext) ? declaredContext : 128_000),
+      output: Number.isFinite(declaredOutput) && declaredOutput > 0 ? declaredOutput : 8_192,
+    }
+    const name = rate !== '' ? `${display} · ${rate}` : display
+    if (type !== 'chat') {
+      // 视频/图片模型：不是聊天模型，capabilities.output 按类型写，让 magpie 的视频/
+      // 图片选择器认得（只写 text 会让它们进不了选择器，见 #32 / 社区 loomy 0.1.16）。
+      const canImage = inputModalities.includes('image')
+      models[id] = {
+        name,
+        limit,
+        tool_call: false,
+        capabilities: {
+          temperature: false,
+          reasoning: false,
+          attachment: canImage,
+          input: { text: true, image: canImage, audio: false, video: false, pdf: false },
+          output: outputCapabilitiesOf(type),
+        },
+        modalities: { input: canImage ? ['text', 'image'] : ['text'], output: outputModalitiesOf(type) },
+        options: {},
+        headers: {},
+        variants: {},
+        status: 'active',
+        release_date: '',
+      }
+      continue
+    }
     // 上游 default_reasoning_effort 实测为 low；强制 high 会让简单请求也等长思考
     // （真机同一问句：无档 37.7s / low 11.9s）。远端没给时才回落本地默认。
     const defaultEffort = typeof row.default_reasoning_effort === 'string' && row.default_reasoning_effort !== ''
@@ -486,16 +539,13 @@ async function fetchCatalogOne(credential) {
       ? row.reasoning_efforts.filter((e) => typeof e === 'string' && e !== '')
       : undefined
     models[id] = {
-      name: rate !== '' ? `${display} · ${rate}` : display,
-      limit: {
-        context: contextWindowOf(id, Number.isFinite(declaredContext) ? declaredContext : 128_000),
-        output: Number.isFinite(declaredOutput) && declaredOutput > 0 ? declaredOutput : 8_192,
-      },
+      name,
+      limit,
       tool_call: true,
       capabilities: {
         temperature: true,
         reasoning: true,
-        attachment: supportsImageOf(id, Array.isArray(row.input_modalities) ? row.input_modalities.includes('image') : false),
+        attachment: supportsImageOf(id, inputModalities.includes('image')),
       },
       options: {},
       headers: {},
