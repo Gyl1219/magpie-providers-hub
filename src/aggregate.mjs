@@ -1618,6 +1618,69 @@ export const makeHubPlugin = (channel) => async (input, options = {}) => {
             } catch {
               body = undefined
             }
+            // ── 视频 / 图片：宿主没有单独钩子，这类请求同样落到这里 ──────────
+            // 渠道声明了 video / images 就按 URL 路径分发；没声明的渠道明确
+            // 404，避免被当成 chat 解析后报一个看不懂的错。
+            const urlText = typeof input === 'string'
+              ? input
+              : (input instanceof URL ? input.href : input?.url)
+            let pathname = ''
+            try {
+              pathname = new URL(String(urlText ?? '')).pathname
+            } catch {
+              pathname = ''
+            }
+            const videoAsk = /\/videos(?:\/([^/]+)(\/content)?)?$/.exec(pathname)
+            const imagesAsk = /\/images\/generations$/.test(pathname)
+            if (videoAsk !== null || imagesAsk) {
+              const method = String(init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+              const capability = videoAsk !== null ? channel.video : channel.images
+              if (typeof capability !== 'function') {
+                return Response.json(
+                  {
+                    error: {
+                      type: 'invalid_request_error',
+                      message: `${channel.displayName} 不支持${videoAsk !== null ? '视频' : '图片'}生成`,
+                    },
+                  },
+                  { status: 404 },
+                )
+              }
+              // 视频/图片请求里的 model 同样要去掉渠道前缀；GET /videos/{id}
+              // 没有 body，直接用当前渠道。
+              let target = { channel, model: undefined }
+              if (body?.model !== undefined) {
+                const resolved = resolve(body.model)
+                if (!resolved) {
+                  return Response.json(
+                    { error: { type: 'invalid_request_error', message: `无法识别的模型：${body.model ?? '(空)'}` } },
+                    { status: 404 },
+                  )
+                }
+                target = resolved
+              }
+              const auth = await safeGetAuth(getAuth)
+              let credential
+              if (authOfChannel(auth, target.channel)) {
+                credential = await ensureAuth(target.channel, auth)
+              } else {
+                try {
+                  credential = await ensure(target.channel)
+                } catch (error) {
+                  return Response.json(
+                    { error: { type: 'authentication_error', message: error.message } },
+                    { status: 401 },
+                  )
+                }
+              }
+              const generatedBody = body === undefined ? undefined : { ...body, model: target.model }
+              return await capability(credential, {
+                method,
+                pathname,
+                body: generatedBody,
+                signal: init?.signal,
+              })
+            }
             const hit = resolve(body?.model)
             if (!hit) {
               return Response.json(

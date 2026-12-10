@@ -819,6 +819,391 @@ async function looksAuthDead(response) {
   }
 }
 
+// ── 视频 / 图片生成（OpenAI 形状，magpie 发进同一个 loader.fetch）──────────
+//
+// 宿主对 POST /videos、/images/generations 没有单独钩子：这类请求原样交给
+// auth.loader().fetch。渠道只认 chat 时，视频请求会被当成聊天解析（body 里没有
+// messages）而失败。故这里声明 video/images 两个能力，由 aggregate 按 URL 路径
+// 分发过来；形状与语义按社区 loomy 插件的实测写法（#609 / #207）。
+
+const LOOMY_CLIENT_VERSION = '2.0.0'
+/** Loomy 客户端自身拒收的上限：视频请求体序列化后不得超过 3 MiB。 */
+const VIDEO_MAX_BYTES = 3 * 1024 * 1024
+const VIDEO_SIZES = new Map([
+  ['720p', '720p'],
+  ['1280x720', '1280x720'],
+  ['16:9', '720p'],
+  ['1080p', '1080p'],
+  ['1920x1080', '1920x1080'],
+])
+/** 视频任务 id：上游恒为 `video-` 前缀，长度有界（客户端按它校验收到的任务）。 */
+export const LOOMY_VIDEO_ID_RE = /^video-[A-Za-z0-9_-]{1,180}$/
+/** Fast / Mini / Flash 系模型最高只出 720p。 */
+const VIDEO_720P_ONLY = /(?:^|[^a-z])(?:fast|mini|flash)(?:[^a-z]|$)/i
+
+const isJsonObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
+const clipText = (text, limit = 4096) => String(text ?? '').slice(0, limit)
+
+/** 首帧图：magpie 传 data URL 字符串，也接受 OpenAI 的 image_url 形状。 */
+export function loomyFirstFrameUrl(raw) {
+  if (typeof raw === 'string') return raw.trim()
+  if (!isJsonObject(raw)) return ''
+  const imageUrl = raw.image_url
+  if (typeof imageUrl === 'string') return imageUrl.trim()
+  if (isJsonObject(imageUrl) && typeof imageUrl.url === 'string') return imageUrl.url.trim()
+  if (typeof raw.url === 'string') return raw.url.trim()
+  return ''
+}
+
+/**
+ * 下载地址是否「公网 https」：只有这样的地址才允许**不带 session** 去取
+ * （客户端同规则）。私网/回环/带凭据的 URL 一律拒绝，避免把请求发去内网。
+ */
+export function isPublicHttpsUrl(href) {
+  let parsed
+  try {
+    parsed = new URL(href)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') return false
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return false
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host)
+  if (v4 !== null) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])]
+    return !(a === 0 || a === 10 || a === 127 || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+      || (a === 100 && b >= 64 && b <= 127))
+  }
+  if (host.includes(':')) {
+    return !(host === '::1' || host === '::' || /^f[cd]/.test(host) || /^fe[89ab]/.test(host) || host.startsWith('::ffff:'))
+  }
+  return true
+}
+
+/**
+ * magpie 的视频请求（OpenAI 形状）→ Loomy /videos 的请求体。
+ * 返回 `{ json, status: 200 }`（可直接发）或 `{ status, message }`（本地拒收）。
+ */
+export function loomyVideoBody(req) {
+  if (!isJsonObject(req)) return { status: 400, message: '视频请求体必须是 JSON 对象' }
+  const model = typeof req.model === 'string' ? req.model.trim() : ''
+  if (model.length === 0) return { status: 400, message: '视频请求缺少 model' }
+  const refs = Array.isArray(req.reference_images) ? req.reference_images.length : (req.reference_images ? 1 : 0)
+  if (req.last_frame || refs > 0) {
+    return { status: 400, message: 'Loomy 的视频只收一张首帧图（image / input_reference），不收尾帧和参考图' }
+  }
+  const asked = req.size == null ? '' : String(req.size).trim()
+  const size = asked.length === 0 ? '720p' : VIDEO_SIZES.get(asked.toLowerCase())
+  if (size === undefined) {
+    return { status: 400, message: `Loomy 的视频只有 720p（1280x720）和 1080p（1920x1080）两种尺寸，不支持 ${asked}` }
+  }
+  if (VIDEO_720P_ONLY.test(model) && (size === '1080p' || size === '1920x1080')) {
+    return { status: 400, message: `模型 ${model} 最高支持 720p，请改用 720p，或换支持 1080p 的模型` }
+  }
+  const body = { model }
+  const prompt = typeof req.prompt === 'string' ? req.prompt.trim() : ''
+  if (prompt.length > 0) body.prompt = prompt
+  body.size = size
+  if (req.seconds != null && req.seconds !== '') {
+    const seconds = Number(req.seconds)
+    if (!Number.isInteger(seconds) || (seconds !== -1 && (seconds < 4 || seconds > 15))) {
+      return { status: 400, message: `Loomy 的视频时长是 4 到 15 秒的整数，或 -1（由模型决定），不支持 ${String(req.seconds)}` }
+    }
+    body.seconds = seconds
+  }
+  body.generate_audio = typeof req.generate_audio === 'boolean' ? req.generate_audio : true
+  const first = req.input_reference ?? req.image
+  if (first != null && first !== '') {
+    const url = loomyFirstFrameUrl(first)
+    if (!/^(?:data:image\/|https:\/\/)/i.test(url)) {
+      return { status: 400, message: '首帧图要是图片的 data URL 或 https 地址' }
+    }
+    body.frame_images = [{ type: 'image_url', image_url: { url }, frame_type: 'first_frame' }]
+  }
+  if (body.prompt === undefined && body.frame_images === undefined) {
+    return { status: 400, message: '视频需要提示词或首帧图' }
+  }
+  const json = JSON.stringify(body)
+  if (Buffer.byteLength(json, 'utf8') > VIDEO_MAX_BYTES) {
+    return { status: 413, message: '视频请求超过 Loomy 的 3 MiB 上限，请缩小首帧图后再试' }
+  }
+  return { json, status: 200 }
+}
+
+/**
+ * Loomy 的任务对象 → magpie 认的 OpenAI 视频对象。
+ * `acceptance_unknown`（上游还不知道收没收到）仍算进行中；cancelled / expired
+ * 已终结，折成 failed 并说明原因。
+ */
+export function asOpenAIVideo(task) {
+  const source = isJsonObject(task) ? task : {}
+  const out = { ...source }
+  if (out.object === undefined || out.object === null) out.object = 'video'
+  const detail = isJsonObject(source.error) ? source.error : null
+  const errorOf = (fallbackCode, fallbackMessage) => ({
+    code: String(detail?.code ?? detail?.type ?? fallbackCode),
+    message: String(detail?.message || fallbackMessage),
+  })
+  switch (source.status) {
+    case 'acceptance_unknown':
+      out.status = 'in_progress'
+      break
+    case 'cancelled':
+      out.status = 'failed'
+      out.error = errorOf('cancelled', 'Loomy 的视频任务已取消')
+      break
+    case 'expired':
+      out.status = 'failed'
+      out.error = errorOf('expired', 'Loomy 的视频任务已过期，视频不再保留')
+      break
+    case 'failed':
+      out.error = errorOf('failed', 'Loomy 没有说明视频为什么失败')
+      break
+    default:
+      break
+  }
+  if (typeof out.seconds === 'number') out.seconds = String(out.seconds)
+  return out
+}
+
+/** 设备 id：随账号派生（同一账号稳定），上游据此做客户端侧画像。 */
+function loomyDeviceId(credential) {
+  const who = credential?.userid ?? credential?.userId ?? credential?.uid ?? credential?.accountId
+  if (typeof who !== 'string' || who.trim().length === 0) return ''
+  const hex = createHash('sha256').update(`loomy-device:${who.trim()}`).digest('hex')
+  return `desktop-${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(12, 15)}-v${hex.slice(15, 18)}-${hex.slice(18, 30)}`
+}
+
+/** 客户端身份头（与 Loomy 2.0 桌面端一致）；图片路径不声明 kernel。 */
+export function loomyClientHeaders(credential, { kernel = true, purpose = '' } = {}) {
+  const headers = {
+    'X-Loomy-Client': `loomy-desktop/${LOOMY_CLIENT_VERSION}`,
+    ...(kernel ? { 'X-Loomy-Kernel': 'pi/1.4.0' } : {}),
+    ...(purpose !== '' ? { 'X-Loomy-Request-Purpose': purpose } : {}),
+    traceparent: `00-${randomBytes(16).toString('hex')}-${randomBytes(8).toString('hex')}-01`,
+    TurnId: randomUUID(),
+  }
+  const device = loomyDeviceId(credential)
+  if (device.length > 0) headers['X-Loomy-Device-ID'] = device
+  return headers
+}
+
+function loomySignInExpired() {
+  const response = Response.json(
+    { error: { type: 'provider_error', code: 'loomy_auth_expired', message: 'Loomy 登录会话已失效，需重新登录' } },
+    { status: 401 },
+  )
+  response.headers.set('x-magpie-sign-in', 'expired')
+  return response
+}
+
+function loomyRequestError(status, message) {
+  return Response.json({ error: { type: 'provider_error', message } }, { status })
+}
+
+/**
+ * JSON 信封判定：纯 OpenAI JSON（无 code）原样放行；业务码非 000000 则拒绝
+ * （100002 = 登录失效 → 401；其它 → 502 带上游原话）。
+ */
+function loomyEnvelopeVerdict(text) {
+  let payload
+  try {
+    payload = JSON.parse(text)
+  } catch {
+    return {}
+  }
+  if (!isJsonObject(payload)) return {}
+  const code = typeof payload.code === 'string' ? payload.code : ''
+  if (code === '' || code === OK_CODE) return {}
+  const said = typeof payload.desc === 'string' && payload.desc.length > 0
+    ? payload.desc
+    : (typeof payload.message === 'string' ? payload.message : '')
+  if (code === AUTH_ERROR_CODE) return { response: loomySignInExpired() }
+  return { response: loomyRequestError(502, `Loomy 拒绝了请求：${said || '无错误说明'}（code=${code}）`) }
+}
+
+/**
+ * 401/403 但正文没有登录业务码 → 是代理/防火墙拦的，不是掉登录：
+ * 502 + `x-magpie-sign-in: kept`（保住账号槽，别把用户踢下线）。
+ */
+async function loomyDenied(response) {
+  const text = await response.text().catch(() => '')
+  let code = ''
+  let said = ''
+  try {
+    const payload = JSON.parse(text)
+    code = typeof payload?.code === 'string' ? payload.code : ''
+    said = typeof payload?.desc === 'string' ? payload.desc : (typeof payload?.message === 'string' ? payload.message : '')
+  } catch { /* 非 JSON：按拦截处理 */ }
+  if (code === AUTH_ERROR_CODE) return loomySignInExpired()
+  const words = String(said || text).replace(/\s+/g, ' ').trim().slice(0, 300)
+  const blocked = Response.json({
+    error: {
+      type: 'provider_error',
+      message: `Loomy 网关返回 HTTP ${response.status}，不是登录失效（登录失效是 HTTP 200 + 业务码 100002），`
+        + `多半是代理或网络拦截了这次请求${words.length > 0 ? `：${words}` : ''}`,
+    },
+  }, { status: 502 })
+  blocked.headers.set('x-magpie-sign-in', 'kept')
+  return blocked
+}
+
+async function videoRequest(method, path, payload, credential, signal) {
+  const headers = {
+    Accept: 'application/json',
+    token: credential.access_token,
+    Authorization: `Bearer ${credential.access_token}`,
+    'X-Loomy-Client': `loomy-desktop/${LOOMY_CLIENT_VERSION}`,
+  }
+  if (method === 'POST') {
+    headers['Content-Type'] = 'application/json;charset=utf-8'
+    headers['Idempotency-Key'] = randomUUID()
+    headers.TurnId = randomUUID()
+  }
+  try {
+    const response = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers,
+      ...(payload !== undefined ? { body: payload } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+      redirect: 'manual',
+    })
+    return { response }
+  } catch (error) {
+    return { error: loomyRequestError(502, `连接 Loomy 视频服务失败：${error?.message ?? String(error)}`) }
+  }
+}
+
+async function videoTask(method, path, payload, credential, signal, wantId) {
+  const got = await videoRequest(method, path, payload, credential, signal)
+  if (got.error !== undefined) return got.error
+  const response = got.response
+  if (response.status === 401 || response.status === 403) return await loomyDenied(response)
+  if (!response.ok) {
+    const text = await response.text().catch(() => '')
+    return loomyRequestError(response.status, `Loomy 视频服务返回 ${response.status}: ${clipText(text) || '无错误说明'}`)
+  }
+  const text = await response.text().catch(() => '')
+  const verdict = loomyEnvelopeVerdict(text)
+  if (verdict.response !== undefined) return verdict.response
+  let task
+  try {
+    task = JSON.parse(text)
+  } catch {
+    return loomyRequestError(502, 'Loomy 视频服务的回答不是 JSON')
+  }
+  if (!isJsonObject(task) || typeof task.id !== 'string' || !LOOMY_VIDEO_ID_RE.test(task.id)
+    || (wantId !== undefined && task.id !== wantId)) {
+    return loomyRequestError(502, 'Loomy 视频服务回答的不是视频任务')
+  }
+  return Response.json(asOpenAIVideo(task), { status: 200 })
+}
+
+async function videoContent(id, credential, signal) {
+  const got = await videoRequest('GET', `/videos/${encodeURIComponent(id)}/content`, undefined, credential, signal)
+  if (got.error !== undefined) return got.error
+  const response = got.response
+  let download = response
+  if ([301, 302, 303, 307, 308].includes(response.status)) {
+    const at = response.headers.get('location')
+    let target = ''
+    try {
+      target = new URL(at ?? '', `${API_BASE}/`).href
+    } catch { target = '' }
+    // 只在「公网 https」或「与网关同源」时才跟随；且不带 session 去取
+    const sameOrigin = target !== '' && new URL(target).origin === new URL(API_BASE).origin
+    if (target === '' || (!isPublicHttpsUrl(target) && !sameOrigin)) {
+      return loomyRequestError(502, `Loomy 视频服务给的下载地址不可用：${clipText(at ?? '', 200) || '空'}`)
+    }
+    try {
+      download = await fetch(target, { ...(signal !== undefined ? { signal } : {}), redirect: 'error' })
+    } catch (error) {
+      return loomyRequestError(502, `视频下载失败：${error?.message ?? String(error)}`)
+    }
+    if (!download.ok) return loomyRequestError(502, `视频下载失败：HTTP ${download.status}`)
+  } else {
+    if (response.status === 401 || response.status === 403) return await loomyDenied(response)
+    if (!response.ok) {
+      const text = await response.text().catch(() => '')
+      return loomyRequestError(response.status, `Loomy 视频服务返回 ${response.status}: ${clipText(text) || '无错误说明'}`)
+    }
+    // 该出视频却回 JSON：要么登录失效，要么任务还没产出，绝不是文件
+    if (/json/i.test(response.headers.get('content-type') ?? '')) {
+      const text = await response.text().catch(() => '')
+      const verdict = loomyEnvelopeVerdict(text)
+      if (verdict.response !== undefined) return verdict.response
+      return loomyRequestError(502, `Loomy 没有给出视频文件：${clipText(text, 600) || '空'}`)
+    }
+  }
+  const contentType = download.headers.get('content-type') ?? ''
+  const headers = { 'content-type': contentType.startsWith('video/') ? contentType : 'video/mp4' }
+  const length = download.headers.get('content-length')
+  if (length !== null) headers['content-length'] = length
+  return new Response(download.body, { status: 200, headers })
+}
+
+/** 视频能力入口（aggregate 按路径分发）。 */
+async function video(credential, { method, pathname, body, signal }) {
+  if (typeof credential?.access_token !== 'string' || credential.access_token.length === 0) {
+    return loomySignInExpired()
+  }
+  const asked = /\/videos\/([^/]+)(\/content)?$/.exec(pathname)
+  if (method === 'POST' && /\/videos$/.test(pathname)) {
+    const made = loomyVideoBody(body)
+    if (made.json === undefined) return loomyRequestError(made.status, made.message)
+    return videoTask('POST', '/videos', made.json, credential, signal)
+  }
+  if (method === 'GET' && asked !== null) {
+    const id = decodeURIComponent(asked[1])
+    if (!LOOMY_VIDEO_ID_RE.test(id)) return loomyRequestError(404, `不是 Loomy 的视频任务：${clipText(id, 200)}`)
+    if (asked[2] !== undefined) return videoContent(id, credential, signal)
+    return videoTask('GET', `/videos/${encodeURIComponent(id)}`, undefined, credential, signal, id)
+  }
+  return loomyRequestError(404, '视频接口只支持 POST /videos、GET /videos/{id}、GET /videos/{id}/content')
+}
+
+/** 图片能力入口：body 原样透传（聊天路径的重写都针对 messages，画图没有）。 */
+async function images(credential, { body, signal }) {
+  if (typeof credential?.access_token !== 'string' || credential.access_token.length === 0) {
+    return loomySignInExpired()
+  }
+  const token = credential.access_token
+  let response
+  try {
+    response = await fetch(`${API_BASE}/images/generations`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json;charset=utf-8',
+        Accept: 'application/json',
+        token,
+        Authorization: `Bearer ${token}`,
+        ...loomyClientHeaders(credential, { kernel: false, purpose: 'image_generate' }),
+      },
+      body: JSON.stringify(body ?? {}),
+      ...(signal !== undefined ? { signal } : {}),
+    })
+  } catch (error) {
+    return loomyRequestError(502, `连接 Loomy 图片服务失败：${error?.message ?? String(error)}`)
+  }
+  if (response.status === 401 || response.status === 403) return await loomyDenied(response)
+  if (!response.ok) {
+    const text = await response.text().catch(() => '')
+    if (Number.isFinite(response.status) && response.status >= 500) {
+      return upstreamFaultResponse(response.status, clipText(text, 200) || '网关无正文')
+    }
+    return loomyRequestError(response.status, `Loomy 上游返回 ${response.status}: ${clipText(text) || '无错误说明'}`)
+  }
+  const text = await response.text().catch(() => '')
+  const verdict = loomyEnvelopeVerdict(text)
+  if (verdict.response !== undefined) return verdict.response
+  return new Response(text, {
+    status: 200,
+    headers: { 'content-type': response.headers.get('content-type') ?? 'application/json; charset=utf-8' },
+  })
+}
+
 // ── 本地载体页：微信扫码 + 短信 双路登录 ────────────────────────────────
 
 /**
@@ -1141,6 +1526,10 @@ export const loomyChannel = {
   },
   catalog: fetchCatalog,
   chat,
+  // 视频 / 图片：宿主把 POST /videos、/images/generations 也发进同一个
+  // loader.fetch；aggregate 按路径分发到这两个能力（见 src/aggregate.mjs）。
+  video,
+  images,
   checkin,
   usage,
 }

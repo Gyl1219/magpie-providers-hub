@@ -356,3 +356,71 @@ test('tierSummarize：状态条/失败条透传、不可求和的桶不动', () 
   ])
   assert.ok(single.some((w) => w.name === '星火积分'), '单条永久保留原命名')
 })
+
+test('loader.fetch：/videos 与 /images/generations 按渠道能力分发，模型前缀剥掉', async () => {
+  const { loomyChannel } = await import('../src/loomy.mjs')
+  const seen = []
+  const originalVideo = loomyChannel.video
+  const originalImages = loomyChannel.images
+  const originalExpired = loomyChannel.expired
+  loomyChannel.video = async (credential, opts) => {
+    seen.push({ kind: 'video', credential, opts })
+    return Response.json({ ok: true })
+  }
+  loomyChannel.images = async (credential, opts) => {
+    seen.push({ kind: 'images', credential, opts })
+    return Response.json({ ok: true })
+  }
+  loomyChannel.expired = () => false
+  try {
+    const { plugin } = await build({}, 'HubLoomyPlugin')
+    const { fetch: pluginFetch } = await plugin.auth.loader(async () => ({
+      type: 'success', channel: 'loomy', access_token: 'tok',
+    }))
+
+    const posted = await pluginFetch('https://gateway.invalid/v1/videos', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'hub-loomy/qwen-video', prompt: '海浪', input_reference: 'data:image/png;base64,A' }),
+    })
+    assert.equal(posted.status, 200)
+    assert.equal(seen[0].kind, 'video')
+    assert.equal(seen[0].opts.method, 'POST')
+    assert.equal(seen[0].opts.pathname, '/v1/videos')
+    assert.equal(seen[0].opts.body.model, 'qwen-video', '发给上游的 model 必须去前缀')
+    assert.equal(seen[0].opts.body.prompt, '海浪')
+
+    const polled = await pluginFetch('https://gateway.invalid/v1/videos/video-abc', { method: 'GET' })
+    assert.equal(polled.status, 200)
+    assert.equal(seen[1].kind, 'video')
+    assert.equal(seen[1].opts.method, 'GET')
+    assert.equal(seen[1].opts.body, undefined, 'GET 任务没有 body')
+
+    const drawn = await pluginFetch('https://gateway.invalid/v1/images/generations', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'hub-loomy/qwen-image', prompt: '猫' }),
+    })
+    assert.equal(drawn.status, 200)
+    assert.equal(seen[2].kind, 'images')
+    assert.equal(seen[2].opts.body.model, 'qwen-image')
+    assert.equal(seen[2].opts.body.prompt, '猫')
+  } finally {
+    loomyChannel.video = originalVideo
+    loomyChannel.images = originalImages
+    loomyChannel.expired = originalExpired
+  }
+})
+
+test('loader.fetch：没声明视频/图片能力的渠道对这类路径明确 404', async () => {
+  const { plugin } = await build()
+  const { fetch: pluginFetch } = await plugin.auth.loader(async () => ({
+    type: 'success', channel: 'astudio', accessToken: 'a',
+  }))
+  for (const [path, method] of [['/v1/videos', 'POST'], ['/v1/images/generations', 'POST']]) {
+    const response = await pluginFetch(`https://gateway.invalid${path}`, {
+      method,
+      body: JSON.stringify({ model: 'spark-x', prompt: 'p' }),
+    })
+    assert.equal(response.status, 404, path)
+    assert.match((await response.json()).error.message, /不支持/)
+  }
+})
