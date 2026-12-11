@@ -412,7 +412,7 @@ async function discoverModels(channel, fallback, auth) {
   }
   if (credential !== undefined) {
     try {
-      models = await channel.catalog(credential)
+      models = await channel.catalog(credential, { options: channelOptions.get(channel.id) ?? {} })
     } catch {
       // 拉目录失败退回该渠道自己的兜底目录（选择器不会空掉）
       models = undefined
@@ -1724,6 +1724,9 @@ export const makeHubPlugin = (channel) => async (input, options = {}) => {
             const response = await hit.channel.chat(credential, {
               body: upstreamBody,
               signal: init?.signal,
+              // 渠道自己的插件 options（扣子用 cozeProjectId / cozeChatMode 等）；
+              // 不认 options 的渠道忽略即可。
+              options: channelOptions.get(hit.channel.id) ?? {},
               // **硬**续期（异常透传）：渠道靠它区分「续期没成功」与「续期成功但没变」；
               // 走凭据身份键控的去重闸（同账号并发共享，多账号不串号）。
               renew: (current) => gatedRenew(hit.channel, current),

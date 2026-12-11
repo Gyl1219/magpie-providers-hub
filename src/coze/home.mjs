@@ -1,7 +1,7 @@
 import { CozeError } from "./cli.mjs";
 import { inference } from "./inference.mjs";
 import {
-  directModels, isNativeOnly, modelRoutes, resolveProject, routeOfModel, upstreamModelId,
+  directModels, hasModelRoutes, isNativeOnly, resolveProject, routeOfModel, upstreamModelId,
 } from "./models.mjs";
 import { projectReply } from "./project-chat.mjs";
 import { normalizeTools } from "./tool-protocol.mjs";
@@ -129,12 +129,13 @@ export async function directReply({
   access,
   body,
   signal,
+  options = {},
   project = resolveProject,
   invoke = inference,
   extended = projectReply,
   route = routeOfModel,
 }) {
-  const projectId = await project(access, signal);
+  const projectId = await project(access, signal, options);
   const { messages, toolOptions } = requestOf(body);
   const payload = {
     ...body,
@@ -144,14 +145,14 @@ export async function directReply({
     parallel_tool_calls: toolOptions.parallelToolCalls,
   };
   if (route === routeOfModel && invoke === inference
-      && extended === projectReply && modelRoutes.size === 0) {
+      && extended === projectReply && !hasModelRoutes(access)) {
     try {
-      await directModels(access, signal, { projectId });
+      await directModels(access, signal, { projectId, ...options });
     } catch (error) {
       if (error?.status === 401) throw error;
     }
   }
-  const modelRoute = route(body.model);
+  const modelRoute = route(body.model, access);
   if (modelRoute === "project" && isNativeOnly()) {
     throw new CozeError(
       `当前已启用 COZE_NATIVE_ONLY（仅原生模型模式），模型 ${body.model} 属于云端桥接通道，`
@@ -167,6 +168,7 @@ export async function directReply({
       messages,
       toolOptions,
       stream: body.stream === true,
+      chatMode: options?.cozeChatMode,
       signal,
     });
   }
@@ -177,7 +179,7 @@ export async function directReply({
     projectId,
     body: {
       ...payload,
-      model: upstreamModelId(body.model),
+      model: upstreamModelId(body.model, access),
       responseModel: body.model,
     },
     signal,

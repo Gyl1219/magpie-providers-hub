@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CozeError, cozeFailure, redact, withCli } from "./cli.mjs";
@@ -11,10 +13,14 @@ import { readInferenceModels } from "./inference.mjs";
 // 本仓把上游的 src/*.mjs 整体放进 src/coze/，所以包根要多爬一层
 // （src/coze/models.mjs → src/coze → src → 包根）。
 const packageDir = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
-function pinnedProjectId() {
+function pinnedProjectId(options = {}) {
+  // Plugin options win over the environment and the legacy package-side file:
+  // they are the only path a magpie user can reach from the settings page.
+  const fromOption = String(options?.cozeProjectId ?? "").trim();
+  if (/^\d+$/.test(fromOption)) return fromOption;
   const fromEnv = String(process.env.COZE_PROJECT_ID || "").trim();
   if (fromEnv) return fromEnv;
-  for (const file of ["coze-project-id.txt", join("..", "..", "..", "coze-project-id.txt")]) {
+  for (const file of ["coze-project-id.txt"]) {
     try {
       const id = readFileSync(join(packageDir, file), "utf8").trim();
       if (/^\d+$/.test(id)) return id;
@@ -28,16 +34,40 @@ export const DEFAULT_MODEL = "doubao-seed-2-1-turbo-260628";
 
 const projectCache = new Map();
 const scopeCache = new Map();
-export const modelRoutes = new Map();
-export const modelAliases = new Map();
+// Per-account route/alias maps. Two Coze accounts must never share a catalog or
+// a project route; module-global maps leaked one account's routes to the other
+// for up to CACHE_TTL.
+const routesByAccount = new Map();
+const aliasesByAccount = new Map();
 
-export function upstreamModelId(id) {
-  return modelAliases.get(id) ?? id;
+function accountKey(access) {
+  // Never store the raw token: hash it to a short, stable bucket name.
+  return createHash("sha256").update(String(access ?? "")).digest("hex").slice(0, 16);
+}
+function routesFor(access) {
+  const key = accountKey(access);
+  let map = routesByAccount.get(key);
+  if (!map) { map = new Map(); routesByAccount.set(key, map); }
+  return map;
+}
+function aliasesFor(access) {
+  const key = accountKey(access);
+  let map = aliasesByAccount.get(key);
+  if (!map) { map = new Map(); aliasesByAccount.set(key, map); }
+  return map;
 }
 
-export function catalogModelId(id) {
-  if (modelRoutes.has(id) || modelAliases.has(id)) return id;
-  for (const [catalogId, upstreamId] of modelAliases) {
+export function upstreamModelId(id, access) {
+  if (access === undefined) return id;
+  return aliasesFor(access).get(id) ?? id;
+}
+
+export function catalogModelId(id, access) {
+  if (access === undefined) return id;
+  const routes = routesFor(access);
+  const aliases = aliasesFor(access);
+  if (routes.has(id) || aliases.has(id)) return id;
+  for (const [catalogId, upstreamId] of aliases) {
     if (upstreamId === id) return catalogId;
   }
   return id;
@@ -62,8 +92,14 @@ function isProjectMissing(error) {
 }
 
 // Creating a project can consume the account's own resources, so it never
-// happens on its own. Set COZE_AUTO_CREATE_PROJECT=1 to allow it once.
-const autoCreate = () => /^(1|true|yes)$/i.test(String(process.env.COZE_AUTO_CREATE_PROJECT || ""));
+// happens unless the user opts in: plugin options.cozeAutoCreateProject, or
+// COZE_AUTO_CREATE_PROJECT=1 in the environment.
+function autoCreate(options = {}) {
+  const raw = Object.prototype.hasOwnProperty.call(options, "cozeAutoCreateProject")
+    ? options.cozeAutoCreateProject
+    : process.env.COZE_AUTO_CREATE_PROJECT;
+  return raw === true || /^(1|true|yes)$/i.test(String(raw ?? ""));
+}
 
 // Some accounts only work well on the native tool-call channel, so
 // COZE_NATIVE_ONLY=1 hides every model that would use the project bridge.
@@ -192,8 +228,9 @@ function isCodingProject(row) {
   );
 }
 
-export async function resolveProject(access, signal, { listProjects, cli = withCli } = {}) {
-  const configured = String(process.env.COZE_PROJECT_ID || "").trim();
+export async function resolveProject(access, signal, options = {}) {
+  const { listProjects, cli = withCli } = options;
+  const configured = String(options?.cozeProjectId ?? process.env.COZE_PROJECT_ID ?? "").trim();
   if (configured) {
     if (!/^\d+$/.test(configured)) throw new CozeError("COZE_PROJECT_ID 需要是扣子编程项目 ID。", 400);
     return configured;
@@ -204,7 +241,7 @@ export async function resolveProject(access, signal, { listProjects, cli = withC
   const cached = projectCache.get(cacheKey);
   if (cached?.expires > Date.now()) return cached.value;
   let id = await existingProject(access, signal, { listProjects, cli });
-  if (!id && autoCreate()) id = await createdProject(access, signal, { cli });
+  if (!id && autoCreate(options)) id = await createdProject(access, signal, { cli });
   if (!id) {
     throw new CozeError(
       "扣子直连需要一个扣子编程项目作为模型授权范围。在扣子网页新建一个编程项目，"
@@ -452,7 +489,7 @@ async function directScope(access, signal, options) {
     const projectId = String(options.projectId);
     return { projectId, scope: await explicitScope(access, projectId, signal, options) };
   }
-  const configured = pinnedProjectId();
+  const configured = pinnedProjectId(options);
   if (configured) {
     return { projectId: configured, scope: await explicitScope(access, configured, signal, options) };
   }
@@ -486,25 +523,43 @@ async function directScope(access, signal, options) {
 // get_vibe_project + model_list 两次 HTTP 热态要 ~450ms，所以实时调用必然被
 // 取消。这里让实时调用跑在后台（不绑调用方的 signal），hook 立刻用上次成功的
 // 目录回答；每 10 分钟（以及过期后每次调用）后台刷新一次，模型增减自动跟上。
-const CACHE_FILE = join(packageDir, "coze-models-cache.json");
+const CACHE_FILE = join(tmpdir(), "magpie-coze-models-cache.json");
 const CACHE_TTL = 10 * 60_000;
-let refreshing = null;
-let lastGood = null;
+const refreshingByAccount = new Map();
+const lastGoodByAccount = new Map();
 
-function readCache() {
+function readCache(access) {
   try {
     const raw = JSON.parse(readFileSync(CACHE_FILE, "utf8"));
-    return Array.isArray(raw?.catalog) && raw.catalog.length ? raw : null;
+    const entry = raw?.accounts?.[accountKey(access)];
+    return Array.isArray(entry?.catalog) && entry.catalog.length ? entry : null;
   } catch {
     return null;
   }
 }
 
-function hydrate(raw) {
-  modelRoutes.clear();
-  modelAliases.clear();
-  for (const [id, route] of raw.routes ?? []) modelRoutes.set(id, route);
-  for (const [id, alias] of raw.aliases ?? []) modelAliases.set(id, alias);
+// Cache lives in the OS temp dir (not beside the package, which an update
+// replaces and may be read-only) and is bucketed by account, so two Coze
+// accounts never share a catalog.
+function writeCache(access, entry) {
+  const key = accountKey(access);
+  let all = { version: 2, accounts: {} };
+  try {
+    const raw = JSON.parse(readFileSync(CACHE_FILE, "utf8"));
+    if (raw && typeof raw.accounts === "object" && raw.accounts) all = raw;
+  } catch {}
+  all.version = 2;
+  all.accounts = { ...(all.accounts || {}), [key]: entry };
+  try { writeFileSync(CACHE_FILE, JSON.stringify(all)); } catch {}
+}
+
+function hydrate(access, raw) {
+  const routes = routesFor(access);
+  const aliases = aliasesFor(access);
+  routes.clear();
+  aliases.clear();
+  for (const [id, route] of raw.routes ?? []) routes.set(id, route);
+  for (const [id, alias] of raw.aliases ?? []) aliases.set(id, alias);
   return new Map(raw.catalog);
 }
 
@@ -563,54 +618,55 @@ async function liveDirectModels(access, signal, options = {}) {
   } catch (error) {
     if (error?.status === 401) throw error;
   }
-  modelRoutes.clear();
-  modelAliases.clear();
+  const routes = routesFor(access);
+  const aliases = aliasesFor(access);
+  routes.clear();
+  aliases.clear();
   const catalog = new Map();
   for (const [id, choice] of choices) {
     const route = routeRows.get(id) ?? "project";
     if (isNativeOnly() && route !== "integration") continue;
     catalog.set(id, channelChoice(choice, route));
-    modelRoutes.set(id, route);
-    if (aliasRows.has(id)) modelAliases.set(id, aliasRows.get(id));
+    routes.set(id, route);
+    if (aliasRows.has(id)) aliases.set(id, aliasRows.get(id));
   }
   return catalog;
 }
 
 function refresh(access, options) {
-  if (refreshing) return refreshing;
-  refreshing = (async () => {
-    try {
-      const catalog = await liveDirectModels(access, undefined, options);
-      if (catalog.size) {
-        const entry = {
-          at: Date.now(),
-          catalog: [...catalog],
-          routes: [...modelRoutes],
-          aliases: [...modelAliases],
-        };
-        lastGood = entry;
-        try {
-          writeFileSync(CACHE_FILE, JSON.stringify(entry));
-        } catch {}
-      }
-      return catalog;
-    } finally {
-      refreshing = null;
+  const key = accountKey(access);
+  if (refreshingByAccount.has(key)) return refreshingByAccount.get(key);
+  const pending = (async () => {
+    const catalog = await liveDirectModels(access, undefined, options);
+    if (catalog.size) {
+      const entry = {
+        at: Date.now(),
+        catalog: [...catalog],
+        routes: [...routesFor(access)],
+        aliases: [...aliasesFor(access)],
+      };
+      lastGoodByAccount.set(key, entry);
+      writeCache(access, entry);
     }
+    return catalog;
   })();
-  return refreshing;
+  refreshingByAccount.set(key, pending);
+  pending.catch(() => {}).finally(() => {
+    if (refreshingByAccount.get(key) === pending) refreshingByAccount.delete(key);
+  });
+  return pending;
 }
 
 export async function directModels(access, signal, options = {}) {
-  const cached = lastGood ?? readCache();
-  if (cached && Date.now() - cached.at < CACHE_TTL) return hydrate(cached);
+  const cached = lastGoodByAccount.get(accountKey(access)) ?? readCache(access);
+  if (cached && Date.now() - cached.at < CACHE_TTL) return hydrate(access, cached);
   // 后台刷新不受调用方 abort 影响；401 之类的硬错误照样抛出。
   const pending = refresh(access, options).catch((error) => {
     if (Number(error?.status) === 401) throw error;
     console.error("[coze-home] catalog refresh failed:", String(error?.message ?? error).slice(0, 200));
     return null;
   });
-  if (cached) return hydrate(cached);
+  if (cached) return hydrate(access, cached);
   const result = await Promise.race([
     pending,
     new Promise((_, reject) => {
@@ -623,8 +679,15 @@ export async function directModels(access, signal, options = {}) {
   throw new CozeError("扣子模型列表暂时拉不到，插件会在后台重试。", 503);
 }
 
-export function routeOfModel(id) {
-  return modelRoutes.get(id)
-    ?? modelRoutes.get(catalogModelId(id))
-    ?? (/^doubao-seed-2-[0-9]-.+\d{6}$/.test(id) ? "integration" : "project");
+export function hasModelRoutes(access) {
+  return routesFor(access).size > 0;
+}
+
+export function routeOfModel(id, access) {
+  if (access !== undefined) {
+    const routes = routesFor(access);
+    const mapped = routes.get(id) ?? routes.get(catalogModelId(id, access));
+    if (mapped) return mapped;
+  }
+  return /^doubao-seed-2-[0-9]-.+\d{6}$/.test(id) ? "integration" : "project";
 }

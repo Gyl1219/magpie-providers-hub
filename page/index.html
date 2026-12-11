@@ -35,11 +35,11 @@
 <body>
   <h2>渠道总览</h2>
   <p class="hint">只读快照：插件宿主在刷新模型目录或用量时写出，页面沙盒没有网络。
-    登录 / 增删账号在「供应商」页 —— 本插件注册了<b>十五个供应商</b>（渠道名后面那串
+    登录 / 增删账号在「供应商」页 —— 本插件注册了<b>十六个供应商</b>（渠道名后面那串
     <code>hub-…</code> 就是它的 id），每个供应商卡片里一个登录按钮，关掉某个供应商
     就等于关掉对应渠道。</p>
   <p class="hint">⚠️ magpie 的供应商页会把<b>未登录</b>的折叠掉（所以那儿常常只看到几条）。
-    本页一定列全十五个：未登录的排在最上面，操作列给出对应命令
+    本页一定列全十六个：未登录的排在最上面，操作列给出对应命令
     （<code>magpie plugin login hub-…</code>）；在「供应商」页把筛选清掉也能看到它们。</p>
   <p class="hint" id="summary">读取中…</p>
   <table id="channelsTable" hidden>
@@ -78,6 +78,31 @@
   <label class="row">
     <span>月度积分总额</span>
     <input id="qiniuPlanPoints" type="text" inputmode="numeric" autocomplete="off" placeholder="留空 = 不声明（不画百分比）">
+  </label>
+
+  <h2>扣子 Coze（可选）</h2>
+  <p class="hint">扣子直连要把模型挂在一个「扣子编程」项目下取授权范围（project 通道）。
+    <b>项目 ID 与下面的开关只存在插件 options（plugins.json），不写快照、不进页面快照文件。</b>
+    没填项目时插件不会自动建（建项目会消耗你自己账号的资源），只会报 409：
+    填好下面的项目 ID，或勾选「允许自动建项目」。积分批次明细也要先有项目 ID 才读得到。</p>
+  <label class="row">
+    <span>项目 ID</span>
+    <input id="cozeProjectId" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="纯数字，留空 = 交给官方 CLI 自动发现">
+  </label>
+  <label class="row">
+    <span>允许自动建项目</span>
+    <input id="cozeAutoCreateProject" type="checkbox">
+  </label>
+  <label class="row">
+    <span>对话模式</span>
+    <select id="cozeChatMode">
+      <option value="">跟随默认（auto）</option>
+      <option value="auto">auto（有工具时自动用 dangerous_confirm）</option>
+      <option value="ask">ask（只读问答）</option>
+      <option value="agent">agent</option>
+      <option value="dangerous_confirm">dangerous_confirm</option>
+      <option value="plan">plan</option>
+    </select>
   </label>
 
   <div class="actions">

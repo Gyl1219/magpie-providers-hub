@@ -39,7 +39,7 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 | `marvis` | 腾讯 Marvis | QQ / 微信隔离浏览器 OAuth | `yybadaccess.3g.qq.com/v1/chat/completions`（`Ual-Access-*` 头，无签名） |
 | `today` / `today-intl` | Today（国内 / 国际） | 粘贴会话 Cookie | `{apiBase}/v1/messages` + 轮询（**非** OpenAI 兼容，见下） |
 | `qwenwork-intl` | 千问办公（国际版，qwenwork.ai） | 包装器设备流：浏览器内完成登录，插件轮询取票（对话已真机跑通；整条登录/续期尚未真机验证） | `{gateway}/algo/api/v2/service/pro/sse/agent_chat_generation`（COSY 信封 SSE，`/algo/*` 需 COSY 签名） |
-| `coze` | 扣子 Coze（coze.cn） | 官方 Coze CLI 的 OAuth 客户端 + 设备码（`api.coze.cn/api/permission/oauth2`；整条链路尚未真机验证） | `integration.coze.cn/api/v3/chat/completions`（原生工具调用通道）；project 通道走 `code.coze.cn` 的云端桥接 |
+| `coze` | 扣子 Coze（coze.cn） | 官方 Coze CLI 的 OAuth 客户端 + 设备码（`api.coze.cn/api/permission/oauth2`；设备码授权页需人工确认，目录/对话/额度已真机验证） | `integration.coze.cn/api/v3/chat/completions`（原生工具调用通道）；project 通道走 `code.coze.cn` 的云端桥接 |
 
 `hub-marvis` 只保留 QQ/微信隔离浏览器 OAuth 与轮换 refresh；
 不包含读取其它进程内存或导入本机登录态的实现。新域名与 OAuth app id 待 maintainer 确认，

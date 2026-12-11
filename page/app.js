@@ -188,6 +188,24 @@ async function main() {
       ? String(n) : "";
   }
 
+  // ── 扣子 Coze 项目设置 ──
+  // project id / 自动建项目 / 对话模式都只回显自 options；保存时写回同一处。
+  const cozeProjectInput = document.getElementById("cozeProjectId");
+  const cozeAutoInput = document.getElementById("cozeAutoCreateProject");
+  const cozeModeInput = document.getElementById("cozeChatMode");
+  if (cozeProjectInput) {
+    cozeProjectInput.value = opts.cozeProjectId !== undefined && opts.cozeProjectId !== null
+      ? String(opts.cozeProjectId) : "";
+  }
+  if (cozeAutoInput) {
+    cozeAutoInput.checked = opts.cozeAutoCreateProject === true
+      || String(opts.cozeAutoCreateProject).toLowerCase() === "true";
+  }
+  if (cozeModeInput) {
+    const mode = typeof opts.cozeChatMode === "string" ? opts.cozeChatMode : "";
+    cozeModeInput.value = ["auto", "ask", "agent", "dangerous_confirm", "plan"].includes(mode) ? mode : "";
+  }
+
   // ── 页内登录 ──
   const save = document.getElementById("save");
   if (!save) { show("status", "页面结构缺失：#save"); return; }
@@ -216,6 +234,22 @@ async function main() {
         // 0 = 显式关闭三级口径（不是「没填」），必须原样保留；负数/非数字才丢弃。
         if (raw !== "" && Number.isFinite(n) && n >= 0) next.qiniuPlanPoints = n;
         else delete next.qiniuPlanPoints;
+      }
+      // 扣子：项目 ID 只接受纯数字（留空 = 删掉，交回官方 CLI 自动发现）；
+      // 自动建项目 = 布尔开关；对话模式 = 白名单，非白名单值一律删掉。
+      if (cozeProjectInput) {
+        const pid = String(cozeProjectInput.value || "").trim();
+        if (/^\d+$/.test(pid)) next.cozeProjectId = pid;
+        else delete next.cozeProjectId;
+      }
+      if (cozeAutoInput) {
+        if (cozeAutoInput.checked) next.cozeAutoCreateProject = true;
+        else delete next.cozeAutoCreateProject;
+      }
+      if (cozeModeInput) {
+        const mode = String(cozeModeInput.value || "").trim();
+        if (["auto", "ask", "agent", "dangerous_confirm", "plan"].includes(mode)) next.cozeChatMode = mode;
+        else delete next.cozeChatMode;
       }
       await magpie.options.set(next);
       show("status", "已保存 — 到「插件」把 Providers Hub 关掉再打开生效");

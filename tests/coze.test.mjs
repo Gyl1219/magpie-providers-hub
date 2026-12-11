@@ -119,9 +119,15 @@ test('chat：缺 body / body 不是对象 / body 是坏 JSON → 400，且不打
 })
 
 test('chat：body 是 JSON 串也能解（宿主透传场景）', async () => {
-  // 解出来是合法对象 → 交给上游；这里上游地址不可达，最终应是 502 而不是 400
-  const response = await chat({ access: 'tok' }, { body: JSON.stringify({ ...CHAT_BODY, model: '' }) })
-  assert.notEqual(response.status, 400, '合法 JSON 串不该被判成 invalid_request')
+  // 解出来是合法对象就交给 reply；注入假 reply，绝不打网络、不 spawn CLI
+  let seen
+  const response = await chat({ access: 'tok' }, {
+    body: JSON.stringify(CHAT_BODY),
+    reply: async ({ body }) => { seen = body; return Response.json({ ok: true }) },
+  })
+  assert.equal(response.status, 200)
+  assert.equal(seen.model, CHAT_BODY.model)
+  assert.equal(seen.messages[0].content, '你好')
 })
 
 test('expired：没有到期字段按「未知」当可用，过去的时刻才算过期', () => {
@@ -200,4 +206,21 @@ test('beginLogin：openBrowser 抛异常不影响登录', async () => {
   const login = await beginLogin(() => { throw new Error('没有默认浏览器') }, { flow: async () => flow })
   assert.equal(login.url, 'https://www.coze.cn/x')
   assert.equal((await login.result).access, 'a')
+})
+
+test('catalog 与 usage 把插件 options 透传给 loader（设置页写 options 后能生效）', async () => {
+  // 评审第 5 条：project id 等只能靠环境变量/文件、magpie 里无入口。现在走 options。
+  let seenCatalog
+  await catalog({ access: 'tok' }, {
+    options: { cozeProjectId: '123456' },
+    loader: async (_access, _signal, opts) => { seenCatalog = opts; return new Map() },
+  })
+  assert.equal(seenCatalog.cozeProjectId, '123456', 'catalog 没把 options 传给 loader')
+
+  let seenUsage
+  await usage({ access: 'tok' }, {
+    options: { cozeProjectId: '123456' },
+    loader: async (_getAuth, _provider, opts) => { seenUsage = opts; return { windows: [] } },
+  })
+  assert.equal(seenUsage.cozeProjectId, '123456', 'usage 没把 options 传给 loader')
 })

@@ -111,7 +111,7 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 | `today` | `hub-today` | Today 国内站（todayai.cn） | 粘贴会话 Cookie | `/v1/pricing/status`（+ `PUT /v1/pricing/model-option`） | ❌ 无 refresh 端点（Cookie 换短命 JWT，到期重贴） |
 | `today-intl` | `hub-today-intl` | Today 国际站（today.ai） | 同上（账号与 Cookie 完全独立） | 同上 | ❌ 同左 |
 | `qwenwork-intl` | `hub-qwenwork-intl` | 千问办公（国际版，qwenwork.ai） | 包装器设备流（浏览器内完成登录，插件轮询取票；**对话已真机跑通，整条登录/续期尚未真机验证**） | `/algo/api/v2/model/list`（COSY 签名） | ✅ `deviceToken/refresh`（包装器 client，轮换落槽；⚠️ 续期仅过 mock） |
-| `coze` | `coze`（裸 id） | 扣子 Coze（coze.cn） | 官方 Coze CLI 的 OAuth 客户端 + 设备码（浏览器确认后插件轮询取票；**整条链路尚未真机验证**） | 远端目录（失败退 14 条兜底表） | ✅ `/api/permission/oauth2/token`（refresh_token 轮换，落槽） |
+| `coze` | `coze`（裸 id） | 扣子 Coze（coze.cn） | 官方 Coze CLI 的 OAuth 客户端 + 设备码（浏览器确认后插件轮询取票；**设备码授权页需人工确认；目录/对话/额度已真机验证**） | 远端目录（失败退 14 条兜底表） | ✅ `/api/permission/oauth2/token`（refresh_token 轮换，落槽） |
 | `baizhi` | `hub-baizhi` | 百智云（BaiZhiCloud，本机按需） | 粘贴 API Key（sk-…）| `/api/anthropic/v1/models`（Anthropic 协议） | ❌ 静态 Key 无续期（长期有效） |
 
 ### baizhi（百智云，**本机按需、不随包**）
@@ -146,12 +146,18 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
   （GLM / Kimi / DeepSeek / Doubao / Qwen / MiniMax），**绝不返回空目录**。
 - **额度**：`www.coze.cn/api/marketplace/trade/credit/*` 读积分余额与批次，批次按过期
   时间作废（窗口用 `runsOutAt`，不是 `resetsAt`）；无签到端点，`checkin()` 恒 `inactive`。
+- **项目与设置**：project id / 自动建项目 / 对话模式在插件配置页的「扣子 Coze」一栏填，
+  存在 `plugins.json` 的 options（`cozeProjectId` / `cozeAutoCreateProject` / `cozeChatMode`），
+  不写快照、不进页面快照文件；环境变量 `COZE_PROJECT_ID` / `COZE_AUTO_CREATE_PROJECT`
+  仍作兜底。没有项目 ID 时默认只报 409、不自动建（建项目会消耗账号资源）。
 - **运行时依赖**：这是本仓唯一的 `dependencies` —— `@coze/cli@0.3.11`（MIT），
   既用于登录取 clientId，也用于列 project（云端桥接通道要 project_id）。
 - **来源与许可**：移植自 npm 包 `magpie-coze-home@0.9.2`（作者 jinghong993，MIT），
   原包 LICENSE 全文随包（`LICENSES/magpie-coze-home-MIT.txt`），署名见 NOTICE.md。
-- **未验证边界（如实标注）**：登录、目录、对话、额度都只过了注入式单测，
-  **没有真机跑通**；`@coze/cli` 缺失时登录会直接报错而不是静默失败。
+- **真机验证（2026-12-12，本机已有扣子账号）**：目录拉到 14 条（project 10 / integration 4）、
+  额度读到「扣子积分 剩余 180」、integration 与 project 两条路由各发一条消息均 200（回「在的」）、
+  登录取 clientId（`config get clientId` → `….app.coze`）跑通。**唯一没走的是设备码授权页的人工
+  确认**（需要人在浏览器点「允许」，脚本无法代点）；`@coze/cli` 缺失时登录会直接报错而不是静默失败。
 
 ### autoclaw / autoclaw-cn（AutoClaw 国际版 / 国内版）
 

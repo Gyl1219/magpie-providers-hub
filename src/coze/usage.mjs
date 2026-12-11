@@ -65,7 +65,9 @@ async function getJson(access, url, signal) {
 }
 
 // 编程项目 ID：models.mjs 的 pinnedProjectId 把它钉在插件包里
-function pinnedProjectId() {
+function pinnedProjectId(options = {}) {
+  const fromOption = String(options?.cozeProjectId ?? "").trim();
+  if (/^\d+$/.test(fromOption)) return fromOption;
   const fromEnv = String(process.env.COZE_PROJECT_ID || "").trim();
   if (fromEnv) return fromEnv;
   try {
@@ -77,8 +79,8 @@ function pinnedProjectId() {
 }
 
 // 个人账号 id：积分明细按 coze_account_id 查，它就是编程项目的创建者 id
-async function accountId(access, signal) {
-  const projectId = pinnedProjectId();
+async function accountId(access, signal, options = {}) {
+  const projectId = pinnedProjectId(options);
   if (!projectId) return "";
   try {
     const timeout = AbortSignal.timeout(12_000);
@@ -112,7 +114,7 @@ export async function usage(getAuth, _provider, options = {}) {
   const total = Number(balance?.total_balance);
 
   // 批次明细：过期时间在这里（余额接口只给总数）
-  const userId = await accountId(access, signal);
+  const userId = await accountId(access, signal, options);
   let batches = [];
   if (userId) {
     try {

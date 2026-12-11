@@ -204,12 +204,12 @@ export async function refresh(credential, persist) {
 /**
  * 远端目录。失败一律退兜底表 —— 返回空目录会让整条渠道在宿主里消失。
  */
-export async function catalog(credential, { signal, loader = directModels } = {}) {
+export async function catalog(credential, { signal, loader = directModels, options = {} } = {}) {
   const access = accessOf(credential)
   if (access === undefined) return fallbackCatalog()
   let live
   try {
-    live = await loader(access, signal)
+    live = await loader(access, signal, { ...options })
   } catch (error) {
     if (error?.status === 401) throw error // 登录态失效要让宿主看见
     return fallbackCatalog()
@@ -276,8 +276,10 @@ export async function chat(credential, request = {}) {
     )
   }
 
+  // `reply` 只是给单测的注入位；magpie 只会传 body/signal/renew，永远不会传它。
+  const reply = typeof request.reply === 'function' ? request.reply : directReply
   try {
-    return await directReply({ access, body, signal: request.signal })
+    return await reply({ access, body, signal: request.signal, options: request.options ?? {} })
   } catch (error) {
     if (error instanceof CozeError) return errorResponseOf(error)
     return errorResponseOf({ status: 502, message: `扣子请求失败：${error?.message ?? error}` })
@@ -293,11 +295,11 @@ export async function chat(credential, request = {}) {
  * 本仓要的是**数组**，且 `runsOutAt` 是「作废」语义 —— 积分批次过期即作废，
  * 正好对应上游 `expired_at`，不要换成 `resetsAt`（那会让卡片画成「会回满」）。
  */
-export async function usage(credential, { loader = cozeUsage } = {}) {
+export async function usage(credential, { loader = cozeUsage, options = {} } = {}) {
   const access = accessOf(credential)
   if (access === undefined) return []
   try {
-    const out = await loader(async () => credential)
+    const out = await loader(async () => credential, undefined, options)
     if (out?.error) return []
     return (Array.isArray(out?.windows) ? out.windows : []).map((window) => ({
       name: nonEmpty(window?.name) ?? '积分',

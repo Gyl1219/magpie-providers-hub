@@ -19,19 +19,18 @@ const directHosts = [
 // Magpie inherits the desktop proxy settings. Coze's official endpoints are
 // reachable directly, and keeping them outside a stale local proxy prevents
 // model refresh and app login from failing before they reach Coze.
-function configureDirectCozeNetwork() {
-  const current = process.env.NO_PROXY || process.env.no_proxy || "";
-  const entries = current.split(",").map(item => item.trim()).filter(Boolean);
+//
+// Only the CLI child process gets this list. Never rewrite process.env here:
+// every plugin shares this host process, so a global NO_PROXY edit would change
+// their proxying too and clobber whatever the user configured.
+function withDirectCozeNetwork(base) {
+  const entries = String(base || "").split(",").map(item => item.trim()).filter(Boolean);
   const missing = directHosts.filter(host => !entries.some(entry =>
     entry === host || entry === host.replace(/^\./, "")
   ));
-  if (!missing.length) return;
-  const value = [...entries, ...missing].join(",");
-  process.env.NO_PROXY = value;
-  process.env.no_proxy = value;
+  if (!missing.length) return entries.join(",");
+  return [...entries, ...missing].join(",");
 }
-
-configureDirectCozeNetwork();
 
 export class CozeError extends Error {
   constructor(message, status = 502) {
@@ -141,7 +140,12 @@ export function readRecords(stream, onRecord) {
 async function runCli(directory, env, args, { input = "", signal, onRecord } = {}) {
   signal?.throwIfAborted();
   const bin = require.resolve("@coze/cli/bin/main");
-  const node = process.versions.bun ? "node" : process.execPath;
+  // Under Bun (magpie's plugin host) process.execPath is bun, but @coze/cli only
+  // runs on Node >= 22.13. A GUI app's PATH often has no `node`, so prefer the
+  // Node the host exports and only fall back to PATH when nothing better exists.
+  const node = process.versions.bun
+    ? (process.env.DSH_NODE_EXECUTABLE || "node")
+    : process.execPath;
   const child = spawn(node, [bin, ...args, "--format", "json", "--no-color"], {
     cwd: directory, env, windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"],
   });
@@ -156,7 +160,9 @@ async function runCli(directory, env, args, { input = "", signal, onRecord } = {
   });
   const spawned = new Promise((resolve, reject) => {
     child.once("error", (error) => reject(new CozeError(
-      error.code === "ENOENT" ? "找不到 Node.js，请安装 Node.js 22.13 或更新版本并重新打开 Magpie。" : "无法启动扣子 CLI。"
+      error.code === "ENOENT"
+        ? "找不到可用的 Node.js（扣子 CLI 需要 22.13 或更新版本）。请安装 Node.js，或在 Magpie 中把 DSH_NODE_EXECUTABLE 指向 node 可执行文件，然后重新登录扣子。"
+        : "无法启动扣子 CLI。"
     )));
     child.once("spawn", resolve);
   });
@@ -192,6 +198,9 @@ export async function withCli(access, fn) {
       COZE_DISABLE_TELEMETRY: "true", NO_COLOR: "1",
       ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
     });
+    // Scope the direct-host bypass to this child only (see withDirectCozeNetwork).
+    const noProxy = withDirectCozeNetwork(env.NO_PROXY || env.no_proxy || "");
+    if (noProxy) { env.NO_PROXY = noProxy; env.no_proxy = noProxy; }
     if (access) env.COZE_API_TOKEN = access;
     return await fn((args, options) => runCli(work, env, args, options));
   } finally {

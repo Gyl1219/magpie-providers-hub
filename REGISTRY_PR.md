@@ -3,30 +3,24 @@
 > 目标：维护 `magpie-community/plugins` 的 `registry.json` 中
 > `magpie-providers-hub` 条目。
 >
-> **线上现状（2026-12-04 实测 `registry.json`）**：条目为 **13 条 providers**
-> （PR #1956 已由 yetone 合并，含 `hub-today` / `hub-today-intl`），没有 `hub-marvis`。
+> **线上现状（2026-12-11 实测 `registry.json` @ main `25a50e3f`）**：条目为
+> **14 条 providers** —— #1956 合入 13 条、#2020 合入 `hub-qwenwork-intl` 到 14 条；
+> **没有 `hub-marvis`**。
 >
-> **在途 PR #1999**：Marvis 单条补登，providers 13 → **14**。它仍等 maintainer 对
-> `yybadaccess.3g.qq.com` 与 QQ/微信 OAuth app id 的确认。该 PR 的历史口径见
-> 下文「#1999（Marvis 单条补登，14 条）的历史口径」，本节不改写它。
+> **已提交 PR #2321（14 → 15）**：新增 `coze`（扣子 Coze，`coze.cn`），本仓第一条
+> **provider id 不戴 `hub-` 前缀**的渠道（用户拍板裸写 `coze`）。
+> 分支 `Gyl1219/plugins:registry/coze`，commit `f9dc6f31`，base `main`；
+> diff 只有 `registry.json`（+3 −2），改后 `summary.zh` 698 字 / `summary.en` 1362 字符。
 >
-> **本条材料（15 条）**：在 #1999 之后，把 providers 从 14 抬到 **15** ——
-> 新增 `hub-qwenwork-intl`（千问办公国际版）。线上若 #1999 尚未合并，本条应基于
-> 它的分支或在其合并后提交，避免两者互相覆盖。
+> **硬前置（已满足）**：npm **0.13.21** 已发布（`latest`，67 文件，shasum
+> `0c8aaf500726ab646d8565141ce47e7678a744b3`），tarball 内含 `package/src/coze.mjs`
+> 与 8 个 `package/src/coze/*.mjs`。先合 registry 再发版会让用户装到空的 `coze` 供应商。
 >
-> **硬前置**：`hub-qwenwork-intl` 的登记必须等本仓**接回 5 处注册点**
-> + `package.json` 的 `files` 带上 `src/qwenwork-intl.mjs` 与
-> `src/qwenwork-intl-cosy.mjs` + **bump 发版**之后才能合（npm **0.13.15 起**）。
-> 先合 registry 再发版，或发版漏了 `files`，用户装到旧包就会看到空供应商。
+> **#1999（Marvis）**：仍是独立在途 PR，未登记。所以 registry 侧是 14 条，
+> 而**本仓随包 16 条**（含未登记的 `hub-marvis` 与 `coze`）。下文凡写「16 条」，
+> 指随包渠道数；registry 的实际计数以 `providers` 数组为准。
 >
-> **本条材料（16 条）**：在 15 条之上再新增 `coze`（扣子 Coze，`coze.cn`），
-> providers 15 → **16**。它是本仓第一条 **provider id 不带 `hub-` 前缀**的渠道
-> （用户拍板裸写 `coze`；理由与账号槽隔离见「扣子 Coze（16 条）」一节）。
->
-> **硬前置（扣子）**：必须等本仓把 `src/coze.mjs` 与 `src/coze/*.mjs` 放进
-> `package.json` 的 `files`、**bump 发版 0.13.21**、且 npm tarball 里确实有
-> `package/src/coze.mjs` 之后才能合。先合 registry 再发版，用户装到旧包会看到
-> 一个空的 `coze` 供应商。
+> 历史口径（#1999 的 14 条、qwenwork-intl 的 15 条）保留在下文，不改写。
 
 ## 〇、审核红线（先自查）
 
@@ -198,6 +192,31 @@ npm 版本要求：**0.13.13 起**。0.13.12 仍有免费 scene 旁路并会读�
 上游 `iJetLi/dsh-providers-hub` 的 `docs/agent-notes/providers-marvis.md` 记录 2026-11-18 的 24 格实测：不带 system、删掉整个 `Ual-Access-MarvisExt`、换账号，全部 `403 4100404`；真品 `uskey` 是 524 字符 / 解码 392 字节 / 前缀恒 `CsDVDCER` / 约 60 秒 TTL，由 QIMEI SDK 在 agent 进程内生成，第三方进程无法离线复刻。本仓与上游公开实现的请求头字段逐项一致，都过不去；上游 `src/marvis.ts` 自 2026-11-09 `5aad8696` 之后没有 marvis 修复。上游维护者也说过「Marvis 用多了触发风控，只能静置冷却」（`iJetLi/dsh-providers-hub#198`）。因此这条渠道目前对第三方插件实质不可用，不是本仓能修的 bug。
 
 ### 本条（16 条）的 Title / Body：扣子 Coze
+
+**实际提交**：PR #2321 —— <https://github.com/magpie-community/plugins/pull/2321>，
+head `Gyl1219:registry/coze` @ `f9dc6f31`，base `main` @ `25a50e3f`。
+
+提交时的标题与正文按**线上实际计数**写（14 → 15），与本仓「随包 16 条」不同：
+本仓随包 16 条里 `hub-marvis` 未登记（#1999 在途），registry 只列已登记渠道。
+下文的模板保留为「16 条」版本，供 marvis 合并后再用一次。
+
+**实际提交的 Title**
+
+```
+registry: magpie-providers-hub 登记扣子 Coze（14 → 15 providers）
+```
+
+**实际提交的 Body 要点**（全文见 PR #2321）
+
+- 前置：npm 0.13.21 已发布，67 文件，shasum `0c8aaf50…`，tarball 含 `src/coze.mjs` 与 8 个 `src/coze/*.mjs`，`dependencies` 只有 `@coze/cli@0.3.11`；
+- 为什么裸 id：核心只校验 `id == Slug(id)`；第三方包占的是 `coze-home`；账号槽**精确匹配**，绝不 `startsWith('coze')`；
+- 能力边界：官方 CLI 设备码登录、`integration` / `project` 双通道、14 条兜底目录、积分批次按 `expired_at` 作废、无签到；
+- 来源：`magpie-coze-home@0.9.2`（MIT），LICENSE 随包；
+- 未重复登记：195 条条目里 coze / 扣子 / jinghong 命中 0；与 `doubao-work` 不是同一服务；
+- 验证边界如实写明：608 条单测全绿，但登录 / 目录 / 对话 / 额度**未真机跑通**（需已授权官方 CLI 的扣子账号）；
+- 与 #1999 的关系：`hub-marvis` 不在本条 providers 里，本条不改它的状态。
+
+**模板（16 条版，marvis 合并后可用）**
 
 **Title**
 
