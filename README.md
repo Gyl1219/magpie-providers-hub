@@ -142,6 +142,9 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 - **续期**：`oauth2/token` 的 `refresh_token` grant；refresh_token 会轮换，换完立刻落槽。
 - **两条通道**：`integration`（`https://integration.coze.cn`，原生工具调用）与 `project`
   （`code.coze.cn` 云端桥接），按模型目录登记的通道分流。
+  - `project` 通道会把整段对话发到**用户自己的扣子编程项目**里（尽力事后删除）；
+  - `integration` 通道以 `X-Coze-Runtime-Platform: local` / `X-Coze-Project-Env: DEV`
+    自称本地 DEV 运行时 —— 扣子这块 web 内部接口没有公开端点，只能这样走。
 - **模型**：远端目录（`code.coze.cn` 的 model_list）拉不到时退 14 条兜底表
   （GLM / Kimi / DeepSeek / Doubao / Qwen / MiniMax），**绝不返回空目录**。
 - **额度**：`www.coze.cn/api/marketplace/trade/credit/*` 读积分余额与批次，批次按过期
