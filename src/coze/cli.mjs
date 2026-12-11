@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -137,15 +137,35 @@ export function readRecords(stream, onRecord) {
   })();
 }
 
+// Under Bun the CLI must run on a real Node >= 22.13. A GUI app's PATH often
+// has no Node at all, so check the version up front and say exactly what is
+// missing instead of failing later with a generic spawn error.
+function assertNodeRuntime(node) {
+  let out;
+  try {
+    out = execFileSync(node, ["--version"], { encoding: "utf8", timeout: 10_000 }).trim();
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      throw new CozeError("找不到 Node.js：扣子登录需要 Node.js 22.13 或更新版本，请先安装并确保在 PATH 中，再重试。");
+    }
+    throw new CozeError("无法运行 Node.js 检查版本：扣子登录需要 Node.js 22.13 或更新版本。");
+  }
+  const m = /^v?(\d+)\.(\d+)/.exec(out);
+  const major = m ? Number(m[1]) : 0;
+  const minor = m ? Number(m[2]) : 0;
+  if (major < 22 || (major === 22 && minor < 13)) {
+    throw new CozeError(`扣子登录需要 Node.js 22.13 或更新版本，当前是 ${out || "未知版本"}。请升级 Node.js 后重试。`);
+  }
+}
+
 async function runCli(directory, env, args, { input = "", signal, onRecord } = {}) {
   signal?.throwIfAborted();
   const bin = require.resolve("@coze/cli/bin/main");
   // Under Bun (magpie's plugin host) process.execPath is bun, but @coze/cli only
   // runs on Node >= 22.13. A GUI app's PATH often has no `node`, so prefer the
   // Node the host exports and only fall back to PATH when nothing better exists.
-  const node = process.versions.bun
-    ? (process.env.DSH_NODE_EXECUTABLE || "node")
-    : process.execPath;
+  const node = process.versions.bun ? "node" : process.execPath;
+  if (process.versions.bun) assertNodeRuntime(node);
   const child = spawn(node, [bin, ...args, "--format", "json", "--no-color"], {
     cwd: directory, env, windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"],
   });
@@ -161,7 +181,7 @@ async function runCli(directory, env, args, { input = "", signal, onRecord } = {
   const spawned = new Promise((resolve, reject) => {
     child.once("error", (error) => reject(new CozeError(
       error.code === "ENOENT"
-        ? "找不到可用的 Node.js（扣子 CLI 需要 22.13 或更新版本）。请安装 Node.js，或在 Magpie 中把 DSH_NODE_EXECUTABLE 指向 node 可执行文件，然后重新登录扣子。"
+        ? "找不到可用的 Node.js（扣子 CLI 需要 22.13 或更新版本）。请安装 Node.js 后重试。"
         : "无法启动扣子 CLI。"
     )));
     child.once("spawn", resolve);

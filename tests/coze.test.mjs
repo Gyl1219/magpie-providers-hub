@@ -16,6 +16,7 @@ import {
   usage,
 } from '../src/coze.mjs'
 import { CozeError } from '../src/coze/cli.mjs'
+import { resolveChatMode } from '../src/coze/project-chat.mjs'
 
 const CHAT_BODY = { model: 'glm-5.3-flash', messages: [{ role: 'user', content: '你好' }] }
 
@@ -223,4 +224,14 @@ test('catalog 与 usage 把插件 options 透传给 loader（设置页写 option
     loader: async (_getAuth, _provider, opts) => { seenUsage = opts; return { windows: [] } },
   })
   assert.equal(seenUsage.cozeProjectId, '123456', 'usage 没把 options 传给 loader')
+})
+
+test('chat 模式：默认 ask；auto+工具用 agent，绝不自行升到 dangerous_confirm', () => {
+  // 评审要求：默认 cozeChatMode = ask；带工具也不许自动选 dangerous_confirm，只有用户显式选才用。
+  assert.equal(resolveChatMode(undefined, { toolsActive: false }).name, 'ask')
+  assert.equal(resolveChatMode(undefined, { toolsActive: true }).name, 'ask', '未设置时默认就是 ask')
+  assert.equal(resolveChatMode('auto', { toolsActive: true }).name, 'agent')
+  assert.equal(resolveChatMode('auto', { toolsActive: false }).name, 'ask')
+  assert.equal(resolveChatMode('dangerous_confirm', {}).name, 'dangerous_confirm')
+  assert.equal(resolveChatMode('ask', { toolsActive: true }).name, 'ask')
 })

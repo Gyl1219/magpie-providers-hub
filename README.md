@@ -153,6 +153,7 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
   存在 `plugins.json` 的 options（`cozeProjectId` / `cozeAutoCreateProject` / `cozeChatMode`），
   不写快照、不进页面快照文件；环境变量 `COZE_PROJECT_ID` / `COZE_AUTO_CREATE_PROJECT`
   仍作兜底。没有项目 ID 时默认只报 409、不自动建（建项目会消耗账号资源）。
+  **project 通道会在你的扣子编程项目里建一个对话（标题「Magpie 临时推理」），尽力事后删除。**
 - **运行时依赖**：这是本仓唯一的 `dependencies` —— `@coze/cli@0.3.11`（MIT），
   既用于登录取 clientId，也用于列 project（云端桥接通道要 project_id）。
 - **来源与许可**：移植自 npm 包 `magpie-coze-home@0.9.2`（作者 jinghong993，MIT），

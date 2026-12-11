@@ -549,7 +549,14 @@ function writeCache(access, entry) {
     if (raw && typeof raw.accounts === "object" && raw.accounts) all = raw;
   } catch {}
   all.version = 2;
-  all.accounts = { ...(all.accounts || {}), [key]: entry };
+  // A refreshed token is a new bucket, so prune stale buckets or the file grows
+  // without bound: keep only entries newer than a day, newest 8 at most.
+  const accounts = { ...(all.accounts || {}), [key]: entry };
+  const fresh = Object.entries(accounts)
+    .filter(([, value]) => value && Number.isFinite(value.at) && Date.now() - value.at < 86_400_000)
+    .sort((a, b) => b[1].at - a[1].at)
+    .slice(0, 8);
+  all.accounts = Object.fromEntries(fresh);
   try { writeFileSync(CACHE_FILE, JSON.stringify(all)); } catch {}
 }
 
