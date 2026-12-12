@@ -31,6 +31,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { assignExpiryBands, debugLog } from './shared.mjs'
 import { isTrustedLoopbackRequest } from './login-security.mjs'
+import { browserSelectOptions } from './browser-registry.mjs'
+import { readCredsFromFirefoxProfile } from './firefox-profile-creds.mjs'
 
 const REQUEST_TIMEOUT_MS = 30_000
 /** api_key 只活 2 小时，提前 10 分钟续。 */
@@ -467,9 +469,33 @@ export function makeChannel(site) {
   const CHANNEL_ID = site.id
   const DISPLAY_NAME = site.displayName
 
-  /** 承载页 HTML：一键浏览器登录（推荐）/ 手机号+密码 / 粘贴 JWT。 */
-  function renderLoginPage() {
-    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+  /**
+ * 载体页 HTML：一键浏览器登录（推荐）/ 手机号+密码 / 粘贴 JWT。
+ * 浏览器登录卡片由浏览器登记表渲染（存在的亮、未装的灰、自定义路径可填）。
+ */
+
+/** HTML 转义（进标签体）。 */
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+/** HTML 属性转义（同 esc，够用）。 */
+const escAttr = esc
+
+function renderLoginPage() {
+  const browsers = browserSelectOptions()
+  const card = (b) => {
+    const title = b.note || (b.kind === 'bidi' ? 'WebDriver BiDi' : 'CDP')
+    const tail = b.installed ? '' : '<span class="br-miss">未安装</span>'
+    return `<button class="big br${b.installed ? '' : ' off'}" data-id="${escAttr(b.id)}"${b.installed ? '' : ' disabled'}>
+      <span class="br-label">${esc(b.label)}${tail}</span><span class="br-kind">${esc(title)}</span>
+    </button>`
+  }
+  const cdpCards = browsers.filter((b) => b.kind === 'chromium').map(card).join('')
+  const bidiCards = browsers.filter((b) => b.kind === 'bidi').map(card).join('')
+  const customCard = `
+  <div class="card custom" style="margin-top:14px">
+    <input id="custom-exe" placeholder="浏览器 exe 路径（如 C:\\Program Files\\Mozilla Firefox\\firefox.exe）">
+    <button id="custom-go" style="background:#64748b">用自定义路径登录</button>
+  </div>`
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>登录 ${DISPLAY_NAME}</title>
 <style>
@@ -481,7 +507,14 @@ export function makeChannel(site) {
   input{width:100%;box-sizing:border-box;padding:9px 12px;border:1px solid #ccc;border-radius:8px;font-size:14px}
   button{width:100%;padding:11px;margin-top:16px;border:0;border-radius:8px;background:#0ea5e9;color:#fff;font-size:15px;cursor:pointer}
   button:disabled{opacity:.5;cursor:default}
-  .big{padding:14px;font-size:16px;background:#16a34a}
+  .big{padding:14px;font-size:16px;background:#16a34a;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+  .br{grid-column:1/-1}
+  .br.off{background:#9ca3af;opacity:.55;cursor:not-allowed}
+  .br-label{font-size:15px}
+  .br-miss{font-size:11px;color:#fee2e2;margin-left:8px;font-weight:normal}
+  .br-kind{font-size:11px;opacity:.85}
+  .col{margin-top:12px;padding:10px 12px;border:1px solid #ddd;border-radius:10px}
+  .col h2{font-size:13px;margin:0 0 4px;color:#666}
   .err{color:#e11d48;font-size:13px;margin-top:12px;min-height:18px}
   .ok{color:#16a34a;font-size:13px;margin-top:12px}
   .hint{color:#888;font-size:12px;margin-top:8px;line-height:1.6}
@@ -492,11 +525,20 @@ export function makeChannel(site) {
 <h1>登录 ${DISPLAY_NAME}</h1>
 <div class="sub">${site.web}</div>
 
-<button id="browser" class="big">① 一键浏览器登录（推荐）</button>
-<div class="hint">点它 → 弹出浏览器窗口 → 在里面用微信 / 手机号 / 邮箱 / 飞书 登录 → 登录完成自动接上，无需回来点任何按钮。<br>选 <b>Google</b> 登录时：请点第二个按钮，而不是在弹出的窗口里点你的 Google 账号 —— 插件自己那个窗口里的 Google 会被 Google 拒（「此浏览器或应用可能不安全」）。
+<div class="col" role="group" aria-label="CDP 浏览器">
+  <h2>CDP 通道（Chrome 内核）</h2>
+  ${cdpCards}
 </div>
-<button id="google-handoff">①′ 用我日常的浏览器走 Google 登录</button>
-<div class="hint">用你正在用的浏览器完成 Google 登录 → 登录完成回到这个页面的浏览器会自动接上。两只窗口就是同一张登录页，不要关第二个窗口。</div>
+<div class="col" role="group" aria-label="BiDi 浏览器">
+  <h2>BiDi 通道（WebDriver BiDi）</h2>
+  ${bidiCards}
+</div>
+${customCard}
+<div class="hint">选一个浏览器 → 弹出窗口 → 在里面用微信 / 手机号 / 邮箱 / 飞书登录 → 自动接上，无需回来点任何按钮。Firefox 走 WebDriver BiDi 通路，Chrome / Edge / Brave 走 CDP。<br>若 10 秒内没看到新窗口，请检查任务栏（窗口可能在后面或被最小化），或换另一个浏览器试试。<br>选 <b>Google</b> 登录时：请点下面第二个按钮，而不是在弹出的窗口里点你的 Google 账号 —— 插件自己那个窗口里的 Google 会被 Google 拒（「此浏览器或应用可能不安全」）。</div>
+<button id="google-handoff">①′ 用上面选定的浏览器走 Google 登录</button>
+<div class="hint">只把你上面选定的那个浏览器（你自己的日常实例，不是插件这个窗口）打开到同一张登录页完成 Google 登录。它不会读取任何登录态；登录完成后请点下面的 ①″。</div>
+<button id="profile-login">①″ 读取我日常浏览器的登录态（不打开新窗口）</button>
+<div class="hint">只读本机浏览器 profile 里 ${site.web} 的 localStorage（Firefox / Edge / Chrome 均可，不上传）。适合你已经在日常浏览器里登录过的情况——点了直接接上，连插件窗口都不用开。</div>
 <div class="err" id="err"></div>
 
 <div class="sep">或</div>
@@ -523,27 +565,53 @@ const errEl = $('err')
 const err = (m) => { errEl.textContent = m }
 const okScreen = () => { document.body.innerHTML = '<h1>登录成功</h1><div class="ok">可以关闭此页面返回 magpie</div>' }
 async function post(path, body) {
-  const r = await fetch(path, { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body || {}) })
+  let r
+  try {
+    r = await fetch(path, {
+      method:'POST',
+      headers:{'content-type':'application/json'},
+      body: JSON.stringify(body || {}),
+    })
+  } catch (e) {
+    // fetch 在网络层失败（不是 HTTP 403/500）：最常见是**这个页面背后的登录服务已经退出**
+    //（换过插件、重启过 magpie、或页面开太久）。NetworkError 不会被后端捕获，必须在这里讲清楚。
+    throw new Error('连不上本地登录服务（NetworkError）—— 这个页面可能已过期。请回到 magpie 重新点一次「登录」，用新打开的页面操作，不要刷新旧页面。')
+  }
   return r.json()
 }
-$('browser').addEventListener('click', async () => {
-  $('browser').disabled = true
+// 卡片点击 → 用选中的浏览器 id 登录（未安装的按钮是 disabled，点不到）
+document.querySelectorAll('button.br:not(.off)').forEach((btn) => {
+  btn.addEventListener('click', () => browserLogin({ id: btn.dataset.id }, btn))
+})
+$('custom-go').addEventListener('click', () => browserLogin($('custom-exe').value.trim(), $('custom-go')))
+async function browserLogin(which, btn) {
+  btn.disabled = true
   $('google-handoff').disabled = false
-  err('已弹出浏览器，请在里面完成登录…（登录成功后这里会自动跳转）')
+  err('正在拉起浏览器…（登录成功后这里会自动跳转）')
   try {
-    const r = await post('/api/browser-login')
+    const r = await post('/api/browser-login', { exePath: which })
     if (!r.ok) throw new Error(r.message || '浏览器登录失败')
     okScreen()
-  } catch (e) { err(e.message); $('browser').disabled = false }
-})
+  } catch (e) { err(e.message); btn.disabled = false }
+}
 $('google-handoff').addEventListener('click', async () => {
   $('google-handoff').disabled = true
   err('已切到你日常的浏览器窗口完成 Google 登录…（两只窗口就是同一张登录页）')
   try {
     const r = await post('/api/google-handoff')
     if (!r.ok) throw new Error(r.message || '交接失败')
-    err('已用日常浏览器打开登录页 —— 完成后回到弹出浏览器窗口会自动接上')
+    err('已用你选定的浏览器打开登录页 —— 完成登录后点「①″ 读取我日常浏览器的登录态」')
+    $('google-handoff').disabled = false
   } catch (e) { err(e.message); $('google-handoff').disabled = false }
+})
+$('profile-login').addEventListener('click', async () => {
+  $('profile-login').disabled = true
+  err('正在读取你日常浏览器的登录态…')
+  try {
+    const r = await post('/api/profile-login')
+    if (!r.ok) throw new Error(r.message || '读取失败')
+    okScreen()
+  } catch (e) { err(e.message); $('profile-login').disabled = false }
 })
 $('go').addEventListener('click', async () => {
   const phone = $('phone').value.trim(), password = $('password').value
@@ -583,12 +651,15 @@ $('go-jwt').addEventListener('click', async () => {
     let server
     let closed = false
     let timer
+    // settle 之后 waitForCreds 要能尽快停下（否则插件窗口会多开 5 分钟）
+    let finished = false
     const closeServer = () => new Promise((resolve) => {
       if (closed || !server) return resolve()
       closed = true
       server.close(() => resolve())
     })
     const settle = (ok, value) => {
+      finished = true
       if (timer !== undefined) clearTimeout(timer)
       void closeServer()
       ok ? settleOk(value) : settleFail(value)
@@ -600,10 +671,9 @@ $('go-jwt').addEventListener('click', async () => {
       res.end(JSON.stringify(data))
     }
 
-    // ① 开窗后会话挂在这：Google 交接（②）靠它把 defaultProfileBound 落上去。
-    //    closeSession 在 settle 前把 session 关了再删 profile，关之前就是这个引用。
+    // ① 开窗后会话挂在这：①″（读取日常浏览器登录态）settle 之后，
+    //    waitForCreds 用它检查是否该提前收工。
     let activeBrowserSession
-    const markDefaultBound = () => { if (activeBrowserSession) activeBrowserSession.defaultProfileBound = true }
 
     // ⚠ 先声明再在 listen 决议后赋值（同 astudio）：handler 要读它做同源校验。
     let port = 0
@@ -663,19 +733,31 @@ $('go-jwt').addEventListener('click', async () => {
           return
         }
         if (pathname === '/api/browser-login') {
-          // 一键浏览器登录：拉起 Chrome → 等 localStorage 里的 jwt+org → 关窗 → 签发 key
-          const { launchLoginBrowser, waitForCreds, closeSession } = await import('./magicrew-browser.mjs')
+          // 一键浏览器登录：拉起选中的浏览器 → 等 localStorage 里的 jwt+org → 关窗 → 签发 key
+          // ⚠ exePath 来自载体页选择器；chromium 走 CDP，Firefox 走 BiDi（分派在 launchBrowser）
+          const { launchBrowser, waitForCreds, closeSession } = await import('./magicrew-browser.mjs')
+          const body = await new Response(req).json().catch(() => ({}))
+          // 选择器传的是 {id:'firefox'|'chrome-bidi'|...}；自定义路径传的是字符串
+          const exePath = body.exePath && typeof body.exePath === 'object'
+            ? { id: String(body.exePath.id ?? '') }
+            : typeof body.exePath === 'string' ? body.exePath.trim() : ''
           let session
           try {
             // 直接开到登录页（/login 实测 200），省得用户再找入口
-            session = await launchLoginBrowser(`${site.web}/login`)
+            session = await launchBrowser(exePath || undefined, `${site.web}/login`)
             activeBrowserSession = session
             // 页面可能落在任意子域，用根域匹配 target（letsmagic.cn / magicrew.ai）
             const hostFragment = new URL(site.web).hostname.replace(/^www\./, '')
-            // ② 发生过（走用户日常浏览器）：关窗时不删默认 profile
-            //     （同一份 window 引用，只挂到另一张 profile 上）
-            const creds = await waitForCreds(session, hostFragment, { timeout: 300_000 })
-            if (!creds) throw new Error('浏览器登录超时（5 分钟内未检测到登录完成）')
+            // ①″（读取日常浏览器登录态）成功后 settle 会把 finished 置 true，
+            //    这里提前收工并关掉插件自己的窗口。
+            const creds = await waitForCreds(session, hostFragment, {
+              timeout: 300_000,
+              shouldStop: () => finished,
+            })
+            if (!creds) {
+              if (finished) return // ①″ 已经 settle 过了，不重复报错
+              throw new Error('浏览器登录超时（5 分钟内未检测到登录完成）')
+            }
             const { jwt, org, name } = creds
             // 用读到的 JWT 签发 api_key
             const gw = await issueGatewayKey(site, { token: jwt, organizationCode: org })
@@ -696,17 +778,50 @@ $('go-jwt').addEventListener('click', async () => {
           return
         }
         if (pathname === '/api/google-handoff') {
-          // ②：用户日常浏览器跳 Google 那一跳（见 magicrew-browser 文件头）。
-          // 只能在 ① 已经开窗时触发：同一张登录页 URL，用日常浏览器完成
-          // Google —— 完成后 302 回站点，CDP 读 ① 的 profile 就够。
+          // ①′（保持上游原语义）：只用**上面选定的**浏览器打开同一张登录页，
+          // 让用户在自己日常 profile 里完成 Google 登录（避开插件窗口的 webdriver 被拒）。
+          // ⚠ 只打开，不读任何东西；要读取登录态请点 ①″。
           if (!activeBrowserSession) {
-            return sendJson(res, 200, { ok: false, message: '请先点「① 一键浏览器登录」把登录窗口拉起，再点这个按钮' })
+            return sendJson(res, 200, { ok: false, message: '请先点上面任一浏览器按钮把登录窗口拉起，再点这个按钮' })
           }
           const { openInDefaultBrowser } = await import('./magicrew-browser.mjs')
-          const target = openInDefaultBrowser(`${site.web}/login`, activeBrowserSession)
-          if (!target) return sendJson(res, 200, { ok: false, message: '本机没找到你的日常浏览器，没法走 Google 交接 —— 换其它登录方式' })
-          markDefaultBound()
-          return sendJson(res, 200, { ok: true })
+          // ⚠ 不传 session：handoff 打开的是**另一个**日常 profile 浏览器进程，
+          //   插件自己的临时窗口并不拥有用户默认 profile —— 不能打 defaultProfileBound
+          //   （否则 closeSession 会跳过收尾，留下一个多余 FF 窗口）。
+          const target = openInDefaultBrowser(`${site.web}/login`, null, activeBrowserSession.browserPath)
+          if (!target) return sendJson(res, 200, { ok: false, message: '选定的浏览器不可用，没法走 Google 交接 —— 换其它登录方式' })
+          return sendJson(res, 200, { ok: true, exe: target.exe })
+        }
+        if (pathname === '/api/profile-login') {
+          // ①″：从用户日常浏览器的 profile 只读登录态（Firefox sqlite / Chromium LevelDB）。
+          // 显式点击才读；不打开任何窗口；不依赖 ① 是否开过。
+          const siteHostname = new URL(site.web).hostname
+          let creds = null
+          try { creds = await readCredsFromFirefoxProfile(siteHostname) } catch { /* 下一来源 */ }
+          if (!creds) {
+            try {
+              const { readCredsFromChromiumProfile } = await import('./chromium-profile-creds.mjs')
+              creds = await readCredsFromChromiumProfile(siteHostname)
+            } catch { /* ignore */ }
+          }
+          if (!creds) {
+            return sendJson(res, 200, {
+              ok: false,
+              message: `没在你日常浏览器的 profile 里读到登录态。请确认：① 日常浏览器是 Firefox / Edge / Chrome 之一；② 已经在那个浏览器里登录过 ${site.web}。`,
+            })
+          }
+          const gw = await issueGatewayKey(site, { token: creds.jwt, organizationCode: creds.org })
+          sendJson(res, 200, { ok: true })
+          settle(true, {
+            token: creds.jwt,
+            organizationCode: creds.org,
+            nickname: await resolveNickname(site, { nickname: creds.name, token: creds.jwt, organizationCode: creds.org }),
+            apiKey: gw.apiKey,
+            refreshToken: gw.refreshToken,
+            apiKeyExpiresAt: gw.apiKeyExpiresAt,
+            refreshTokenExpiresAt: gw.refreshTokenExpiresAt,
+          })
+          return
         }
         sendJson(res, 404, { ok: false, message: 'not found' })
       } catch (error) {
