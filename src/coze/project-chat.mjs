@@ -885,7 +885,7 @@ function emptyVisibleReplyError(stats) {
   if (stats.thinkingChars > 0 || hasInternalOnlyEvents(stats)) {
     return new CozeError(
       "扣子扩展模型仅返回了思考过程或平台内部事件，未输出可见回复或工具调用，"
-      + "请重试（或设置 COZE_CHAT_MODE=dangerous_confirm）。",
+      + "请重试，或在插件配置页的「对话模式」里选择 dangerous_confirm。",
       502,
     );
   }

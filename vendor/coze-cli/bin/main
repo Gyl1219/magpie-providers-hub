@@ -1,0 +1,17 @@
+#!/usr/bin/env node
+
+const isCompletion =
+  process.argv.includes('--compzsh') ||
+  process.argv.includes('--compbash') ||
+  process.argv.includes('--comppwsh') ||
+  process.argv.includes('--completion') ||
+  process.argv.includes('completion');
+
+if (isCompletion) {
+  process.env.DOTENV_CONFIG_QUIET = 'true';
+}
+
+process.env.NODE_ENV = 'production';
+process.env.DOTENV_CONFIG_QUIET = 'true';
+
+require('../lib/cli.js');

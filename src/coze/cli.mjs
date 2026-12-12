@@ -1,11 +1,10 @@
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-const require = createRequire(import.meta.url);
 const maxRecord = 8 * 1024 * 1024;
 const directHosts = [
   "coze.cn",
@@ -160,7 +159,9 @@ function assertNodeRuntime(node) {
 
 async function runCli(directory, env, args, { input = "", signal, onRecord } = {}) {
   signal?.throwIfAborted();
-  const bin = require.resolve("@coze/cli/bin/main");
+  // The CLI is vendored under vendor/coze-cli (MIT, ByteDance) so we control
+  // its dependency set and never pull the unpinned `skills@latest` at install.
+  const bin = fileURLToPath(new URL("../../vendor/coze-cli/bin/main", import.meta.url));
   // Under Bun (magpie's plugin host) process.execPath is bun, but @coze/cli only
   // runs on Node >= 22.13. A GUI app's PATH often has no `node`, so prefer the
   // Node the host exports and only fall back to PATH when nothing better exists.

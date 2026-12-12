@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CozeError, cozeFailure, redact, withCli } from "./cli.mjs";
@@ -523,7 +523,10 @@ async function directScope(access, signal, options) {
 // get_vibe_project + model_list 两次 HTTP 热态要 ~450ms，所以实时调用必然被
 // 取消。这里让实时调用跑在后台（不绑调用方的 signal），hook 立刻用上次成功的
 // 目录回答；每 10 分钟（以及过期后每次调用）后台刷新一次，模型增减自动跟上。
-const CACHE_FILE = join(tmpdir(), "magpie-coze-models-cache.json");
+// Per-user folder, not the shared OS temp dir: on Linux /tmp is world-readable and
+// writeFileSync would follow a symlink planted at a fixed name.
+const CACHE_DIR = join(homedir(), ".magpie-coze-hub");
+const CACHE_FILE = join(CACHE_DIR, "models.json");
 const CACHE_TTL = 10 * 60_000;
 const refreshingByAccount = new Map();
 const lastGoodByAccount = new Map();
@@ -557,7 +560,7 @@ function writeCache(access, entry) {
     .sort((a, b) => b[1].at - a[1].at)
     .slice(0, 8);
   all.accounts = Object.fromEntries(fresh);
-  try { writeFileSync(CACHE_FILE, JSON.stringify(all)); } catch {}
+  try { mkdirSync(CACHE_DIR, { recursive: true, mode: 0o700 }); writeFileSync(CACHE_FILE, JSON.stringify(all)); } catch {}
 }
 
 function hydrate(access, raw) {

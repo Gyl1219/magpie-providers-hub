@@ -1,6 +1,6 @@
 {
   "name": "magpie-providers-hub",
-  "version": "0.13.23",
+  "version": "0.13.24",
   "description": "magpie-providers-hub 的第三方 Magpie 适配：十六家供应商（AStudio / Accio / LobsterAI / MagiCrew×2 / AutoClaw×2 / Loomy / MonkeyCode×2 / 七牛云 MaaS / 腾讯 Marvis / Today×2 / 千问办公（国际版）/ 扣子 Coze），各自登录、额度与开关",
   "type": "module",
   "main": "./index.mjs",
@@ -16,6 +16,16 @@
     "NOTICE.md",
     "UPSTREAM.md",
     "LICENSE",
+    "vendor/coze-cli/package.json",
+    "vendor/coze-cli/LICENSE.md",
+    "vendor/coze-cli/THIRD-PARTY-LICENSES.md",
+    "vendor/coze-cli/bin/main",
+    "vendor/coze-cli/lib/cli.js",
+    "vendor/coze-cli/lib/fetch-client-C4dBJTYA.js",
+    "vendor/coze-cli/lib/index-Dvp_B-Vo.js",
+    "vendor/coze-cli/lib/send-message.worker.js",
+    "vendor/coze-cli/lib/session-task-refresh.worker.js",
+    "vendor/coze-cli/lib/task-worker-Dg_I0xT3.js",
     "src/accio.mjs",
     "src/aggregate.mjs",
     "src/icons.mjs",
@@ -102,10 +112,14 @@
     "node": "^22.19.0 || >=24.0.0"
   },
   "dependencies": {
-    "@coze/cli": "0.3.11"
-  },
-  "overrides": {
-    "skills": "1.10.1"
+    "chalk": "^4.1.2",
+    "commander": "~12.1.0",
+    "form-data": "^4.0.5",
+    "lodash": "^4.18.1",
+    "mitt": "~3.0.1",
+    "omelette": "~0.4.17",
+    "undici": "~7.24.5",
+    "ws": "~8.20.0"
   },
   "magpie": {
     "icon": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='1' y='1' width='30' height='30' rx='8' fill='%230f172a'/%3E%3Ccircle cx='16' cy='16' r='3.2' fill='%2338bdf8'/%3E%3Ccircle cx='16' cy='6.5' r='2.1' fill='%2322d3ee'/%3E%3Ccircle cx='24.4' cy='11.25' r='2.1' fill='%2334d399'/%3E%3Ccircle cx='24.4' cy='20.75' r='2.1' fill='%23fbbf24'/%3E%3Ccircle cx='16' cy='25.5' r='2.1' fill='%23f472b6'/%3E%3Ccircle cx='7.6' cy='20.75' r='2.1' fill='%23a78bfa'/%3E%3Ccircle cx='7.6' cy='11.25' r='2.1' fill='%23fb7185'/%3E%3Cg stroke='%2364748b' stroke-width='1.1' opacity='.85'%3E%3Cpath d='M16 9.6v3.2M22.8 12.4l-4 2.4M22.8 19.6l-4-2.4M16 22.4v-3.2M9.2 19.6l4-2.4M9.2 12.4l4 2.4'/%3E%3C/g%3E%3C/svg%3E",

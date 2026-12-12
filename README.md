@@ -154,8 +154,10 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
   不写快照、不进页面快照文件；环境变量 `COZE_PROJECT_ID` / `COZE_AUTO_CREATE_PROJECT`
   仍作兜底。没有项目 ID 时默认只报 409、不自动建（建项目会消耗账号资源）。
   **project 通道会在你的扣子编程项目里建一个对话（标题「Magpie 临时推理」），尽力事后删除。**
-- **运行时依赖**：这是本仓唯一的 `dependencies` —— `@coze/cli@0.3.11`（MIT），
-  既用于登录取 clientId，也用于列 project（云端桥接通道要 project_id）。
+- **运行时依赖**：官方 Coze CLI 以 **vendor** 方式随包（`vendor/coze-cli/`，MIT，ByteDance），
+  既用于登录取 clientId，也用于列 project（云端桥接通道要 project_id）。它只 require
+  `chalk` / `commander` / `form-data` / `lodash` / `mitt` / `omelette` / `undici` / `ws` 这几个
+  runtime 依赖；**不再依赖 npm 上的 `@coze/cli`**（那会带未锁版本的 `skills@latest`），也没有 postinstall。
 - **来源与许可**：移植自 npm 包 `magpie-coze-home@0.9.2`（作者 jinghong993，MIT），
   原包 LICENSE 全文随包（`LICENSES/magpie-coze-home-MIT.txt`），署名见 NOTICE.md。
 - **真机验证（2026-12-12，本机已有扣子账号）**：目录拉到 14 条（project 10 / integration 4）、

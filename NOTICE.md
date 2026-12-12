@@ -120,9 +120,11 @@ TRAE、Cline、Raccoon、MiniMax Code、ZCode、Gemini 等）本插件**不重�
 - **provider id 冲突**：上游包自己占用的 provider id 是 `coze-home`，与本渠道的 `coze`
   不同，可以同时安装。本仓库的账号槽识别对裸 `coze` 做**精确匹配**，不会读到 `coze-home`
   的凭据；反过来，升级到本插件也不会继承 `coze-home` 的登录态，需要在 `coze` 下重登一次。
-- **运行时依赖**：`@coze/cli@0.3.11`（MIT）。扣子只给官方 CLI 发了 OAuth 授权，
-  取客户端标识（`coze config get clientId`）与列 project 都要用它；这也是本仓库唯一的
-  `dependencies`。
+- **运行时依赖**：官方 Coze CLI 以 vendor 方式随包（`vendor/coze-cli/`，MIT，ByteDance），
+  取客户端标识（`coze config get clientId`）与列 project 都要用它。它只用到
+  `chalk`/`commander`/`form-data`/`lodash`/`mitt`/`omelette`/`undici`/`ws`；不再依赖 npm 的
+  `@coze/cli`（避免未锁版本的 `skills@latest` 与 postinstall 脚本）。CLI 的 MIT 许可与第三方
+  许可见 `vendor/coze-cli/LICENSE.md`、`vendor/coze-cli/THIRD-PARTY-LICENSES.md`。
 - **商标**：扣子 / Coze 及其模型名归其各自权利人所有。本插件只让用户用**自己的账号**
   访问其已开通的服务。
 
