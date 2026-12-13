@@ -44,6 +44,11 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
+      # vendor CLI 的 runtime 依赖（chalk / form-data / proxy-agent …）要装上：
+      # 有条单测会 spawn vendor/coze-cli/bin/main 验证「设代理也能取 clientId」。
+      - name: 装依赖
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
       # Trusted Publishing 需要 npm ≥ 11.5（staged/attestation 相关改动在 12.x 更稳）
       - name: 升级 npm
         run: npm i -g npm@latest && npm -v

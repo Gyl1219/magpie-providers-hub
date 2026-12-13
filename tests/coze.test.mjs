@@ -5,7 +5,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -260,4 +260,9 @@ test('vendor CLI：设了 HTTPS_PROXY 也能跑 config get clientId（proxy-agen
     },
   })
   assert.match(out, /app\.coze/, '死代理下也应能打印 clientId')
+})
+
+test('package.json 精确声明 proxy-agent（vendor CLI 设代理时加载它，缺了所有命令 E5000）', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.match(String(pkg.dependencies?.['proxy-agent'] ?? ''), /^\d+\.\d+\.\d+$/, 'proxy-agent 必须精确钉版本')
 })
