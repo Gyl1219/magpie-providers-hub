@@ -1324,7 +1324,7 @@ async function usage(credential, extras = {}) {
 
   let resolved
   try {
-    // 档位来源：登录问项（账号 metadata → 凭据）优先，其次插件 options。
+    // 档位来源：只读插件 options（qiniuDailyQuota 优先，其次 qiniuActivityTier）。
     // options 由 magpie 以插件参数传入，代码与用例都按这一路径读取（见 README）。
     resolved = resolveDailyLimit(options, now)
   } catch (error) {
