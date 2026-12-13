@@ -983,6 +983,129 @@ test('资源包：名字里含 "Baidu" 的无关包不能被当成 AI 额度（\
   }
 })
 
+// ── 多张资源包 + 每日额度并列（issue #35）───────────────────────────
+
+// 真机 2026-12-13：同账号两张 AI 包；单位是 k/tokens（不认识的原样透出，不换算）
+const TWO_PACKS = [
+  { item_name: 'AI推理大模型系列通用计费项', zone_name: '中国大陆', available_time: '全时段', total_surplus: 3000, month_used: 111, month_remain: 2889, respack_unit: 'k/tokens' },
+  { item_name: 'Al 大模型全模态融合计费项', zone_name: '中国大陆', available_time: '全时段', total_surplus: 5000, month_used: 0, month_remain: 5000, respack_unit: 'k/tokens' },
+]
+// 今日已用 480 token（0.48 × unit_size_default 1000），全部来自免费模型
+const FREE_TODAY = {
+  status: true,
+  data: [{ name: 'qiniu/conatus-free', items: [{ key: 'output', unit_name: 'token', unit_size_default: 1000, total: 0.48 }] }],
+}
+
+test('资源包：多张 AI 计费项 → 每张一个窗口、名字带序号（只列第一张 = 谎报另一类没额度）', async () => {
+  const stub = stubFetch([{
+    match: '/billing-api/v1/respack/month-overview',
+    respond: () => json(respackPayload([
+      { item_name: 'CDN加速通用计费项', total_surplus: 5120, month_used: 0, month_remain: 5120, respack_unit: 'GB' },
+      ...TWO_PACKS,
+    ])),
+  }])
+  try {
+    const rows = await qiniuRespackWindows({ accessKey: 'AK', secretKey: 'SK' }, Date.parse('2026-12-13T12:00:00+08:00'))
+    assert.equal(rows.length, 2)
+    assert.deepEqual(rows.map((w) => w.name), ['资源包额度 1/2', '资源包额度 2/2'])
+    assert.equal(rows[0].display, '本月剩余 2889 k/tokens / 共 3000 k/tokens（已用 111 k/tokens；AI推理大模型系列通用计费项）')
+    assert.equal(rows[0].used, 3.7)
+    assert.equal(rows[1].display, '本月剩余 5000 k/tokens / 共 5000 k/tokens（已用 0 k/tokens；Al 大模型全模态融合计费项）')
+    assert.equal(rows[1].limit, 5000)
+    assert.equal(rows[0].resetsAt, rows[1].resetsAt, '同一份响应，重置点一致')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('并列：声明了 qiniuDailyQuota 且资源包命中 → 今日额度与资源包同屏，不打 cost', async () => {
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json({ status: true, data: [] }) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json(respackPayload([AI_PACK])) },
+    { match: '/v3/stat/usage', respond: () => json(FREE_TODAY) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage(CRED, {
+      options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuDailyQuota: 100000000 },
+    })
+    assert.deepEqual(rows.map((w) => w.name), ['今日额度', '资源包额度'])
+    assert.equal(rows[0].display, '今日剩余 10000 万 / 共 1 亿 Token（已用 480）')
+    assert.equal(rows[0].amount, 480)
+    assert.equal(rows[1].display, '本月剩余 750 万 token / 共 1000 万 token（已用 250 万 token；AI推理大模型系列通用计费项）')
+    assert.equal(stub.calls.some((c) => c.url.includes('cost?type=')), false, '积分口径已由资源包给出，不折算 cost')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('并列：订阅生效 + 声明了每日额度 → 今日额度排在周 / 月积分前面，不碰资源包', async () => {
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json(SUB_USAGE_OK) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json(respackPayload([AI_PACK])) },
+    { match: '/v3/stat/usage', respond: () => json(FREE_TODAY) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage(CRED, {
+      options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuDailyQuota: 100000000 },
+    })
+    assert.deepEqual(rows.map((w) => w.name), ['今日额度', '周度积分', '月度积分'])
+    assert.equal(stub.calls.some((c) => c.url.includes('respack')), false, '订阅优先于资源包的顺序不变')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('并列时今日用量读失败 → 积分口径照出，每日那一行说清原因、不画进度条', async () => {
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json({ status: true, data: [] }) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json(respackPayload([AI_PACK])) },
+    { match: '/v3/stat/usage', respond: () => json({ error: 'bad token' }, 401) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage(CRED, {
+      options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuDailyQuota: 100000000 },
+    })
+    assert.equal(rows.length, 2, '一支读不到不该把另一支也抹掉')
+    assert.match(rows[0].display, /七牛拒绝了 AK\/SK/)
+    assert.equal(rows[0].used, undefined, '读失败也不能出百分比')
+    assert.equal(rows[1].name, '资源包额度')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('并列时档位名填错 → 积分口径照出 + 一行「档位配置有误」，不去读今日用量', async () => {
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json({ status: true, data: [] }) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json(respackPayload([AI_PACK])) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage(CRED, {
+      options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK', qiniuActivityTier: 'verifed' },
+    })
+    assert.deepEqual(rows.map((w) => w.name), ['额度', '资源包额度'])
+    assert.match(rows[0].display, /qiniuActivityTier 填错了/)
+    assert.equal(stub.calls.some((c) => c.url.includes('/v3/stat/usage')), false)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('没声明每日额度 → 积分口径命中时仍只出积分口径，不去读今日用量（并列只在声明后生效）', async () => {
+  const stub = stubFetch([
+    { match: '/v1/subscription/usage', respond: () => json({ status: true, data: [] }) },
+    { match: '/billing-api/v1/respack/month-overview', respond: () => json(respackPayload([AI_PACK])) },
+  ])
+  try {
+    const rows = await qiniuChannel.usage(CRED, { options: { qiniuAccessKey: 'AK', qiniuSecretKey: 'SK' } })
+    assert.deepEqual(rows.map((w) => w.name), ['资源包额度'])
+    assert.equal(stub.calls.some((c) => c.url.includes('/v3/stat/usage')), false)
+  } finally {
+    stub.restore()
+  }
+})
+
+
 test('三级优先级：订阅 > 资源包 > cost 折算（三级都有数据时只出订阅）', async () => {
   const stub = stubFetch([
     { match: '/v1/subscription/usage', respond: () => json(SUB_USAGE_OK) },

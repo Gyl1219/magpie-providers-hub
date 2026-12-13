@@ -1124,7 +1124,7 @@ async function subscriptionWindows(keys, now) {
 }
 
 /**
- * 资源包里算「AI 推理大模型」的那一条（同账号还有 CDN/存储包，混算会报错额度）。
+ * 资源包里算「AI 推理大模型」的那些计费项（同账号还有 CDN/存储包，混算会报错额度）。
  *
  * `\bAI\b` 是必须的：裸 `AI` 会命中 "Baidu" 这类名字里的 "ai"，把无关资源包当成 token 额度。
  * 中文不是 `\w`，所以「AI推理大模型」里的 `AI` 两侧都有词边界，照样命中。
@@ -1150,25 +1150,32 @@ async function respackWindows(keys, now) {
     return null
   }
   const rows = Array.isArray(payload?.data) ? payload.data : []
-  const hit = rows.find((row) => RESPACK_AI_RE.test(String(row?.item_name ?? ''))
+  // 命中的计费项可能不止一张（真机 2026-12-13：「AI推理大模型系列通用计费项」3000 k/tokens
+  //   + 「Al 大模型全模态融合计费项」5000 k/tokens）。两张包覆盖的模型不同，
+  //   只列第一张等于告诉用户另一类没额度 → 每张一个窗口（issue #35 第二点）。
+  const hits = rows.filter((row) => RESPACK_AI_RE.test(String(row?.item_name ?? ''))
     && Number(row?.total_surplus) > 0)
-  if (hit === undefined) return null
+  if (hits.length === 0) return null
 
-  const total = Number(hit.total_surplus)
-  const used = Number(hit.month_used)
-  const remain = Number.isFinite(Number(hit.month_remain)) ? Number(hit.month_remain) : Math.max(0, total - used)
-  const unit = String(hit.respack_unit ?? '').trim()
-  const unitText = unit === '' ? '' : ` ${unit}`
-  const usedPct = Number.isFinite(used) && total > 0
-    ? Math.min(100, Number(((used / total) * 100).toFixed(6)))
-    : undefined
-  return [{
-    name: '资源包额度',
-    ...(usedPct === undefined ? {} : { used: usedPct, limit: total, amount: used }),
-    resetsAt: new Date(shanghaiMonthStart(now, 1)).toISOString(),
-    display: `本月剩余 ${formatTokens(remain)}${unitText} / 共 ${formatTokens(total)}${unitText}`
-      + `（已用 ${formatTokens(Number.isFinite(used) ? used : 0)}${unitText}；${String(hit.item_name ?? '')}）`,
-  }]
+  const resetsAt = new Date(shanghaiMonthStart(now, 1)).toISOString()
+  return hits.map((hit, index) => {
+    const total = Number(hit.total_surplus)
+    const used = Number(hit.month_used)
+    const remain = Number.isFinite(Number(hit.month_remain)) ? Number(hit.month_remain) : Math.max(0, total - used)
+    const unit = String(hit.respack_unit ?? '').trim()
+    const unitText = unit === '' ? '' : ` ${unit}`
+    const usedPct = Number.isFinite(used) && total > 0
+      ? Math.min(100, Number(((used / total) * 100).toFixed(6)))
+      : undefined
+    return {
+      // 多张时名字带序号：几行同名的窗口在卡片上分不清哪行是哪张
+      name: hits.length === 1 ? '资源包额度' : `资源包额度 ${index + 1}/${hits.length}`,
+      ...(usedPct === undefined ? {} : { used: usedPct, limit: total, amount: used }),
+      resetsAt,
+      display: `本月剩余 ${formatTokens(remain)}${unitText} / 共 ${formatTokens(total)}${unitText}`
+        + `（已用 ${formatTokens(Number.isFinite(used) ? used : 0)}${unitText}；${String(hit.item_name ?? '')}）`,
+    }
+  })
 }
 
 /**
@@ -1253,6 +1260,15 @@ async function pointsUsage(keys, options, now, credential) {
 }
 
 /**
+ * 用户有没有**声明**每日额度：`qiniuDailyQuota`（手填上限）或 `qiniuActivityTier`（档位名）任一非空。
+ * 只看「填没填」；填的档位是否还在活动期内由 `resolveDailyLimit` 判，不在这里下结论。
+ */
+function dailyQuotaDeclared(options = {}) {
+  const filled = (value) => value !== undefined && value !== null && String(value).trim() !== ''
+  return filled(options.qiniuDailyQuota) || filled(options.qiniuActivityTier)
+}
+
+/**
  * 用量窗口。
  *
  * 七牛**没有**「剩余额度」接口，只给已消耗量，所以：
@@ -1260,6 +1276,9 @@ async function pointsUsage(keys, options, now, credential) {
  *   · 没声明档位（`qiniuActivityTier` / `qiniuDailyQuota`）→ 只报「今日已用」，**不编百分比**。
  *     编一个 1 亿出来，窗口到 100% 时 magpie 会挂起账号，付费用户与用付费模型的用户都会被误伤。
  *   · 声明了档位 → 出百分比窗口，且**只统计免费模型**（活动额度只覆盖它们）。
+ *   · 声明了档位、积分口径（订阅 / 资源包 / cost）也有数 → 每日窗口与积分口径**并列**：
+ *     每日免费额度与订阅 / 自购资源包是两笔额度，谁也不该顶掉谁（issue #35 第一点）。
+ *     没声明档位时维持原样 —— 积分口径命中就只出积分口径。
  *
  * 窗口是「每日重置」语义：resetsAt = 北京时间次日 00:00，
  * magpie 靠它画剩余额度走势的投影虚线。
@@ -1291,10 +1310,17 @@ async function usage(credential, extras = {}) {
   const rawPlan = options?.qiniuPlanPoints
   const planDisabled = rawPlan !== undefined && rawPlan !== null && String(rawPlan).trim() !== ''
     && Number(rawPlan) === 0
-  if (!planDisabled) {
-    const points = await pointsUsage(keys, options, now, credential)
-    if (points) return points
-  }
+  let points = null
+  if (!planDisabled) points = await pointsUsage(keys, options, now, credential)
+
+  // 没声明每日额度 → 维持原样：积分口径命中就只出积分口径
+  // （没声明分母的「今日已用」不该硬塞给只有订阅 / 资源包的用户）。
+  if (points && !dailyQuotaDeclared(options)) return points
+
+  // 走到这里 points 非空 = 用户声明了每日额度、积分口径也有数 → 每日窗口排在前面、两者并列。
+  // 每日分支可能出三种窗口（额度 / 今日额度 / 今日已用），读失败或档位填错时
+  // 积分口径照出，只在每日那一行说清原因 —— 一支读不到不该把另一支也抹掉。
+  const withPoints = (window) => (points ? [window, ...points] : [window])
 
   let resolved
   try {
@@ -1302,7 +1328,7 @@ async function usage(credential, extras = {}) {
     // options 由 magpie 以插件参数传入，代码与用例都按这一路径读取（见 README）。
     resolved = resolveDailyLimit(options, now)
   } catch (error) {
-    return [{ name: '额度', display: `档位配置有误：${error?.message ?? error}` }]
+    return withPoints({ name: '额度', display: `档位配置有误：${error?.message ?? error}` })
   }
   const limit = resolved.limit
   const hasLimit = limit > 0
@@ -1310,7 +1336,7 @@ async function usage(credential, extras = {}) {
 
   const result = await fetchTodayUsage({ ...keys, modelFilter, now })
   // 读失败也**不抛**：抛了会被聚合层兜成「额度查询失败：…」+ 假 100%，看不清原因
-  if (result.error) return [{ name: '额度', display: `读不到用量：${result.error}` }]
+  if (result.error) return withPoints({ name: '额度', display: `读不到用量：${result.error}` })
 
   const tokens = result.tokens ?? 0
   const day = result.day ?? shanghaiDay()
@@ -1321,7 +1347,7 @@ async function usage(credential, extras = {}) {
     ? `（活动档位 ${options.qiniuActivityTier} 已于 ${ACTIVITY_ENDS_AT} 截止，如需显示剩余请填 qiniuDailyQuota）`
     : '（配 qiniuDailyQuota 可算剩余）'
 
-  return [{
+  return withPoints({
     name: hasLimit ? '今日额度' : '今日已用',
     resetsAt: new Date(day.end).toISOString(),
     ...(hasLimit
@@ -1334,7 +1360,7 @@ async function usage(credential, extras = {}) {
     display: hasLimit
       ? `今日剩余 ${formatTokens(left)} / 共 ${formatTokens(limit)} Token（已用 ${formatTokens(tokens)}）`
       : `今日已用 ${formatTokens(tokens)}${note}`,
-  }]
+  })
 }
 
 export const qiniuChannel = {
