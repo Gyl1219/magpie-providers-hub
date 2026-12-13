@@ -4,6 +4,11 @@
 // （beginLogin 的 flow、catalog 的 loader、usage 的 loader），这里全部用假的。
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import {
   CHANNEL_ID,
@@ -234,4 +239,25 @@ test('chat 模式：默认 ask；auto+工具用 agent，绝不自行升到 dange
   assert.equal(resolveChatMode('auto', { toolsActive: false }).name, 'ask')
   assert.equal(resolveChatMode('dangerous_confirm', {}).name, 'dangerous_confirm')
   assert.equal(resolveChatMode('ask', { toolsActive: true }).name, 'ask')
+})
+
+test('vendor CLI：设了 HTTPS_PROXY 也能跑 config get clientId（proxy-agent 必须随包）', () => {
+  // 代理存在时 CLI 在加载阶段就 import("proxy-agent")，缺它则每条命令都报 E5000。
+  const bin = fileURLToPath(new URL('../vendor/coze-cli/bin/main', import.meta.url))
+  const dir = mkdtempSync(join(tmpdir(), 'coze-proxy-'))
+  const out = execFileSync(process.execPath, [bin, 'config', 'get', 'clientId', '--format', 'json', '--no-color'], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: {
+      ...process.env,
+      HTTP_PROXY: 'http://127.0.0.1:9',
+      HTTPS_PROXY: 'http://127.0.0.1:9',
+      NO_PROXY: 'coze.cn,.coze.cn',
+      COZE_CONFIG_FILE: join(dir, 'config.json'),
+      CI: '1',
+      COZE_DISABLE_TELEMETRY: 'true',
+      COZE_CLI_NO_UPDATE_NOTIFIER: '1',
+    },
+  })
+  assert.match(out, /app\.coze/, '死代理下也应能打印 clientId')
 })

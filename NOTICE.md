@@ -122,7 +122,7 @@ TRAE、Cline、Raccoon、MiniMax Code、ZCode、Gemini 等）本插件**不重�
   的凭据；反过来，升级到本插件也不会继承 `coze-home` 的登录态，需要在 `coze` 下重登一次。
 - **运行时依赖**：官方 Coze CLI 以 vendor 方式随包（`vendor/coze-cli/`，MIT，ByteDance），
   取客户端标识（`coze config get clientId`）与列 project 都要用它。它只用到
-  `chalk`/`commander`/`form-data`/`lodash`/`mitt`/`omelette`/`undici`/`ws`；不再依赖 npm 的
+  `chalk`/`commander`/`form-data`/`lodash`/`mitt`/`omelette`/`proxy-agent`/`undici`/`ws`；不再依赖 npm 的
   `@coze/cli`（避免未锁版本的 `skills@latest` 与 postinstall 脚本）。CLI 的 MIT 许可与第三方
   许可见 `vendor/coze-cli/LICENSE.md`、`vendor/coze-cli/THIRD-PARTY-LICENSES.md`。
 - **商标**：扣子 / Coze 及其模型名归其各自权利人所有。本插件只让用户用**自己的账号**
