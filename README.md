@@ -21,15 +21,15 @@ Magpie / OpenCode 供应商插件 —— 把 **DSH Providers Hub 里的渠道**�
 **不依赖 DSH**，不依赖 DSH 桌面版是否运行：登录、续期（渠道支持时）、模型目录、请求转发
 全部在插件内完成。
 
-## 形态：一个插件，十六条随包供应商（+ 本机按需渠道）
+## 形态：一个插件，十七条随包供应商（+ 本机按需渠道）
 
-**装一次，Magpie 里出现十六条供应商**，一个渠道一条：
+**装一次，Magpie 里出现十七条供应商**，一个渠道一条：
 
 ```
 hub-astudio   hub-accio   hub-lobsterai   hub-magicrew   hub-magicrew-intl
 hub-autoclaw   hub-autoclaw-cn   hub-loomy   hub-monkeycode
 hub-monkeycode-intl   hub-qiniu   hub-marvis   hub-today   hub-today-intl
-hub-qwenwork-intl   coze
+hub-qwenwork-intl   coze   hub-bohr
 ```
 
 扣子是**唯一不戴 `hub-` 前缀的供应商**（id 裸写 `coze`，理由见「coze（扣子 Coze）」一节）：
@@ -92,7 +92,7 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 
 ## 当前渠道
 
-**随包 16 条**（下表前 16 行）+ 1 条本机按需（`baizhi`，末行，不随包）。
+**随包 17 条**（下表前 17 行）+ 1 条本机按需（`baizhi`，末行，不随包）。
 
 | 渠道 id | 供应商 id | 归属 | 登录方式 | 模型 | 续期 |
 |---|---|---|---|---|---|
@@ -112,6 +112,7 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 | `today-intl` | `hub-today-intl` | Today 国际站（today.ai） | 同上（账号与 Cookie 完全独立） | 同上 | ❌ 同左 |
 | `qwenwork-intl` | `hub-qwenwork-intl` | 千问办公（国际版，qwenwork.ai） | 包装器设备流（浏览器内完成登录，插件轮询取票；**对话已真机跑通，整条登录/续期尚未真机验证**） | `/algo/api/v2/model/list`（COSY 签名） | ✅ `deviceToken/refresh`（包装器 client，轮换落槽；⚠️ 续期仅过 mock） |
 | `coze` | `coze`（裸 id） | 扣子 Coze（coze.cn） | 官方 Coze CLI 的 OAuth 客户端 + 设备码（浏览器确认后插件轮询取票；**设备码授权页需人工确认；目录/对话/额度已真机验证**） | 远端目录（失败退 14 条兜底表） | ✅ `/api/permission/oauth2/token`（refresh_token 轮换，落槽） |
+| `bohr` | `hub-bohr` | 玻尔·科学空间（Bohrium，open.bohrium.com） | 隔离 Chromium 窗口浏览器登录 / 从本机玻尔桌面端导入（`brmToken`）/ 粘贴 `cpa_` 网关 API Key | `/openapi/model-gateway/v1/models`（失败为空目录） | ✅ 浏览器/本机登录用 portal token 重新取网关 Key；API Key 是静态 Key 无续期 |
 | `baizhi` | `hub-baizhi` | 百智云（BaiZhiCloud，本机按需） | 粘贴 API Key（sk-…）| `/api/anthropic/v1/models`（Anthropic 协议） | ❌ 静态 Key 无续期（长期有效） |
 
 ### baizhi（百智云，**本机按需、不随包**）
@@ -168,6 +169,48 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
   额度读到「扣子积分 剩余 180」、integration 与 project 两条路由各发一条消息均 200（回「在的」）、
   登录取 clientId（`config get clientId` → `….app.coze`）跑通。**唯一没走的是设备码授权页的人工
   确认**（需要人在浏览器点「允许」，脚本无法代点）；`@coze/cli` 缺失时登录会直接报错而不是静默失败。
+
+### bohr（玻尔·科学空间）
+
+渠道 id `bohr`、provider id `hub-bohr`、显示名「玻尔·科学空间」。上游服务：
+模型网关 `https://open.bohrium.com/openapi/model-gateway/v1`（OpenAI 兼容）、
+门户 `https://token.bohrium.com`、平台 `https://platform-gateway.dp.tech`。
+移植自 `baijiu666/magpie-bohr@0.3.5`（MIT；13 个模块整体 vendor 到 `src/bohr/`，
+不 vendor 上游 `index.mjs` 的插件壳；适配层 `src/bohr.mjs`，见 NOTICE.md）。
+
+- **内置邀请码已替换**：上游默认的邀请码换成本仓维护者的邀请码
+  `BsUGi8tmUJDwcYMkRU48Ej`。浏览器登录 / 从本机导入登录成功后会在后台绑一次邀请、
+  30 秒后领客户端注册光子，并尝试领取学术写作 20000 光子；**插件选项 `invite: false`
+  （配置页「玻尔·科学空间」→「邀请活动」关掉）即不再绑定**。
+- **三种登录入口**：
+  - 浏览器登录：本仓自己拉起隔离 profile 的 Chromium（`MAGPIE_BROWSER` 可指定浏览器路径），
+    CDP 读 `brmToken` cookie，换最终跳到 `hub-bohr` 账号槽；
+  - 从本机导入：读玻尔桌面端 `%LOCALAPPDATA%\com.bohrium.scix\.cookies` 的 `brmToken`，
+    不需要开浏览器；
+  - 粘贴 API Key：`cpa_` 开头的模型网关 Key（只用于对话，不读光子、不能签到、也不能续期）。
+- **续期**：浏览器/本机登录拿到的凭据带 portal token（`refresh`），续期时重新
+  `ensureGatewayKey`（列表里找名为 `magpie` 的 Key 或新建）换回可用的网关 Key；API Key
+  是静态的，`refresh` 会直接报错让用户重贴。
+- **模型目录**：`GET /openapi/model-gateway/v1/models`，按 `protocols` 分 chat / images /
+  videos / audio / embeddings / rerank / decision；chat 条目带推理档位（`variants`）
+  与倍率 `rate`（失败不挂倍率）。**目录拉不到就是空目录**（上游没有内置兜底模型表）。
+- **请求转发**：chat / images / video 都走网关（`/chat/completions`、`/images/generations`、
+  `/videos…`），上游 401 会转成 `X-Magpie-Sign-In: expired` 让 magpie 摘号重登。
+  video 生成把 `size` 改写成上游认的 `resolution`（480P/720P/1080P）。
+- **额度**：门户 `/platform-gateway/v1/benefits/quota/info` 读光子 —「本月套餐额度」（已用 / 总量 / %）、
+  「额外光子」、「光子」余额，以及「邀请 x / y」边条；配合会员等级（`plan`/`until`）。
+  带 portal token 的账号才读得到，API Key 登录显示「API Key 登录不读取光子」。
+- **签到**：五项并行（每日任务、新手任务、客户端注册光子、学术写作光子、邀请活动），
+  汇总成 magpie 的 `claimed / done / failed` + 获得光子数。
+- **本地状态文件**：`~/.magpie-providers-hub/hub-bohr-invite-chain.json`（邀请链与领取记录；
+  不写 `~/.config/magpie`）。账号槽是 `hub-bohr` / `hub-bohr#…`，不读第三方包
+  `magpie-bohrium` 的 `bohrium` 槽，需在 `hub-bohr` 下登录一次。
+- **真机验证：尚未做**。登录、目录、对话、额度、签到都只过了注入式单测（39 条，不打网络、
+  不起浏览器），没有任何一项在本机用真实玻尔账号跑通；首次真机使用若遇字段/契约不符，
+  以实测为准再修。
+- **来源与许可**：`baijiu666/magpie-bohr@0.3.5`，MIT（上游仓库根目录没有 LICENSE 文件，
+  只在 README 声明 MIT）；来源与范围见 NOTICE.md，许可原文随包在
+  `LICENSES/magpie-bohr-MIT.txt`。
 
 ### autoclaw / autoclaw-cn（AutoClaw 国际版 / 国内版）
 
@@ -578,7 +621,7 @@ src/aggregate.mjs          供应商工厂：makeHubPlugin(channel)、模块级�
 src/shared.mjs             凭据存取、信封解析、到期分档
 src/login-security.mjs     loopback 登录页的同源校验（token + Origin 双判据）
 
-# 渠道（随包 16 条）
+# 渠道（随包 17 条）
 src/astudio.mjs            讯飞 AStudio（极验 + 短信 / 密码 / 微信，本地载体页）
 src/accio.mjs              Accio Work（阿里，OAuth PKCE + 工具分片合并）
 src/lobsterai.mjs          LobsterAI（有道，信封 + 裸 SSE 对话）
@@ -602,6 +645,13 @@ src/coze/*.mjs             扣子上游实现（auth / cli / home / inference / 
                            magpie-coze-home@0.9.2，MIT；上游的 provider.mjs 是它自己的
                            magpie 插件形态，未 vendor）
 LICENSES/magpie-coze-home-MIT.txt  扣子上游的 LICENSE 全文
+src/bohr.mjs               玻尔·科学空间适配层（渠道契约：login / catalog / chat / usage / checkin）
+src/bohr/*.mjs             上游实现（academic-writing / browser-runtime / chat / config / http /
+                           invite-activity / invite-chain / login / manifest / models /
+                           novice-tasks / novice / quota / rewards，共 14 个文件，移植自
+                           baijiu666/magpie-bohr@0.3.5，MIT；manifest 重写为纯常量，
+                           invite-chain 的状态目录改到 ~/.magpie-providers-hub）
+LICENSES/magpie-bohr-MIT.txt  玻尔上游的 MIT 许可声明
 
 # 本机按需（不在 package.json 的 files 里，装了包也没有）
 src/baizhi.mjs             百智云（Anthropic 协议，粘贴 sk-）

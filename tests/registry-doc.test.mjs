@@ -28,14 +28,14 @@ const { PROVIDER_IDS } = await import('../src/aggregate.mjs')
 
 const readRegistryDoc = () => readFileSync(join(ROOT, 'REGISTRY_PR.md'), 'utf8')
 
-test('package.json 的 files 实推渠道 == SHIPPED_IDS（16 条，不多不少）', () => {
+test('package.json 的 files 实推渠道 == SHIPPED_IDS（17 条，不多不少）', () => {
   const shipped = shippedIdsFromPackage()
   assert.deepEqual(assertShippedIds(shipped), [], 'files 与 SHIPPED_IDS 不一致')
   assert.equal(shipped.length, SHIPPED_IDS.length)
-  assert.equal(SHIPPED_IDS.length, 16)
+  assert.equal(SHIPPED_IDS.length, 17)
 })
 
-test('只复制 package.json files 的发布目录：有 marvis / qwenwork-intl / coze、缺 baizhi 也能加载，且恰好 16 条', () => {
+test('只复制 package.json files 的发布目录：有 marvis / qwenwork-intl / coze / bohr、缺 baizhi 也能加载，且恰好 17 条', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'magpie-hub-files-'))
   try {
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
@@ -59,6 +59,7 @@ test('只复制 package.json files 的发布目录：有 marvis / qwenwork-intl 
       assert.equal(existsSync(${JSON.stringify(join(root, 'src', 'baizhi.mjs'))}), false)
       assert.equal(typeof entry.HubMarvisPlugin, 'function')
       assert.equal(typeof entry.HubQwenworkIntlPlugin, 'function')
+      assert.equal(typeof entry.HubBohrPlugin, 'function')
       assert.equal(entry.HubBaizhiPlugin, undefined)
       assert.deepEqual([...entry.PROVIDER_IDS].sort(), [...${expected}].sort())
       assert.equal(Object.values(entry.HUB_PLUGINS).filter((v) => typeof v === 'function').length, ${SHIPPED_IDS.length})

@@ -5,7 +5,7 @@
 //   来自原项目：账号渠道、EAC 授权流程、本地服务与管理界面。
 //   本仓库新增：Magpie 供应商接口、浏览器管理入口、兼容测试。
 //
-// **一个插件，十五条随包供应商**：每个渠道是 magpie 里一条独立供应商
+// **一个插件，十七条随包供应商**：每个渠道是 magpie 里一条独立供应商
 // （`hub-astudio`、`hub-accio`…），各自登录 / 额度 / 开关 / 故障转移。
 // 模型 id 由 magpie 拼成 `hub-astudio/glm-5.3`（渠道前缀不再出现在我们返回的目录里）。
 //
@@ -56,7 +56,7 @@ import { dirname, join } from 'node:path'
  */
 const here = dirname(fileURLToPath(import.meta.url))
 const lazy = {}
-for (const name of ['lingxi', 'marvis', 'marvis-private', 'doubaowork', 'dola', 'qiniu', 'loomy', 'monkeycode', 'baizhi', 'qwenwork-intl', 'coze']) {
+for (const name of ['lingxi', 'marvis', 'marvis-private', 'doubaowork', 'dola', 'qiniu', 'loomy', 'monkeycode', 'baizhi', 'qwenwork-intl', 'coze', 'bohr']) {
   const file = join(here, 'src', `${name}.mjs`)
   if (existsSync(file)) {
     try {
@@ -94,6 +94,8 @@ export const HubTodayPlugin = makeHubPlugin(todayChannel)
 export const HubTodayIntlPlugin = makeHubPlugin(todayIntlChannel)
 // 扣子 Coze（设备码登录 + 官方 CLI clientId）；providerId 裸写 `coze`（渠道自己声明）
 export const HubCozePlugin = lazy.coze ? makeHubPlugin(lazy.coze.cozeChannel) : undefined
+// 玻尔·科学空间（Bohrium）：Chromium 隔离窗口或本机桌面端导入登录；providerId hub-bohr
+export const HubBohrPlugin = lazy.bohr ? makeHubPlugin(lazy.bohr.bohrChannel) : undefined
 
 /** provider id → 插件函数（测试用；**对象**导出不会被 magpie 当插件）。 */
 export const HUB_PLUGINS = {
@@ -118,6 +120,7 @@ export const HUB_PLUGINS = {
   ...(HubBaizhiPlugin === undefined ? {} : { HubBaizhiPlugin }),
   ...(HubQwenworkIntlPlugin === undefined ? {} : { HubQwenworkIntlPlugin }),
   ...(HubCozePlugin === undefined ? {} : { HubCozePlugin }),
+  ...(HubBohrPlugin === undefined ? {} : { HubBohrPlugin }),
 }
 
 // ⚠️ 只导出**数组/对象**这类非函数值（测试用）。函数导出 = 一个供应商，别乱加。

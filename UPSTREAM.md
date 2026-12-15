@@ -30,6 +30,11 @@
 唯一的例外是 `coze` 渠道：它不是从原项目移植的，而是 vendor 了另一个独立 MIT 包
 `magpie-coze-home@0.9.2` 的实现（`src/coze/`，许可与署名见
 [NOTICE.md](./NOTICE.md) 与 [LICENSES/magpie-coze-home-MIT.txt](./LICENSES/magpie-coze-home-MIT.txt)）。
+`bohr` 渠道同样不是从原项目移植的：它来自独立的第三方 magpie 插件
+[baijiu666/magpie-bohr](https://github.com/baijiu666/magpie-bohr) `0.3.5`（MIT，上游根目录
+无 LICENSE 文件，仅 README 声明），13 个模块 vendor 到 `src/bohr/`（`manifest.mjs` 重写、
+`invite-chain.mjs` 状态目录改到 `~/.magpie-providers-hub/`、内置邀请码换成本仓维护者的），
+许可与署名见 [NOTICE.md](./NOTICE.md) 与 [LICENSES/magpie-bohr-MIT.txt](./LICENSES/magpie-bohr-MIT.txt)。
 
 因此这里没有 `UPSTREAM_SYNC.md` —— 没有要同步的上游代码树。
 
