@@ -24,7 +24,7 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 协议细节来自对**公开 Web 端点**的实测观察（请求路径、参数、响应结构），
 不是逆向任何客户端二进制，也不分发任何第三方代码。
 
-随包 17 条渠道的协议来源与推理端点（端点按源码实际，`{…}` 表示运行时拼的基址）：
+随包 16 条渠道的协议来源与推理端点（端点按源码实际，`{…}` 表示运行时拼的基址）：
 
 | 渠道 | 归属 | 登录 | 推理端点 |
 |---|---|---|---|
@@ -40,7 +40,6 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 | `today` / `today-intl` | Today（国内 / 国际） | 粘贴会话 Cookie | `{apiBase}/v1/messages` + 轮询（**非** OpenAI 兼容，见下） |
 | `qwenwork-intl` | 千问办公（国际版，qwenwork.ai） | 包装器设备流：浏览器内完成登录，插件轮询取票（对话已真机跑通；整条登录/续期尚未真机验证） | `{gateway}/algo/api/v2/service/pro/sse/agent_chat_generation`（COSY 信封 SSE，`/algo/*` 需 COSY 签名） |
 | `coze` | 扣子 Coze（coze.cn） | 官方 Coze CLI 的 OAuth 客户端 + 设备码（`api.coze.cn/api/permission/oauth2`；设备码授权页需人工确认，目录/对话/额度已真机验证） | `integration.coze.cn/api/v3/chat/completions`（原生工具调用通道，以 `X-Coze-Runtime-Platform: local` / `X-Coze-Project-Env: DEV` 自称本地 DEV 运行时）；project 通道走 `code.coze.cn` 的云端桥接，会把对话发到用户自己的扣子编程项目、尽力删除 |
-| `bohr` | 玻尔·科学空间（Bohrium，open.bohrium.com / token.bohrium.com / platform-gateway.dp.tech） | 隔离 Chromium 窗口登录（CDP 读 `brmToken`）/ 从本机玻尔桌面端 `.cookies` 导入 / 粘贴 `cpa_` 网关 API Key | `open.bohrium.com/openapi/model-gateway/v1/chat/completions`（OpenAI 兼容，Bearer 网关 Key；`/images/generations`、`/videos` 同网关）。目录、光子额度、签到与邀请均**仅过单测** |
 
 `hub-marvis` 只保留 QQ/微信隔离浏览器 OAuth 与轮换 refresh；
 不包含读取其它进程内存或导入本机登录态的实现。新域名与 OAuth app id 待 maintainer 确认，
@@ -128,39 +127,6 @@ TRAE、Cline、Raccoon、MiniMax Code、ZCode、Gemini 等）本插件**不重�
   许可见 `vendor/coze-cli/LICENSE.md`、`vendor/coze-cli/THIRD-PARTY-LICENSES.md`。
 - **商标**：扣子 / Coze 及其模型名归其各自权利人所有。本插件只让用户用**自己的账号**
   访问其已开通的服务。
-
-### 玻尔·科学空间渠道（`bohr`）— 移植自 baijiu666/magpie-bohr
-
-- **来源**：[baijiu666/magpie-bohr](https://github.com/baijiu666/magpie-bohr)（package.json
-  名 `magpie-bohr`，版本 `0.3.5`，provider id `bohr`，显示名「玻尔·科学空间」）。它是独立
-  的第三方 magpie 插件，不在 magpie-community/plugins 的 registry 里。
-- **授权**：上游 README 的「许可」一节声明 **MIT**；上游仓库根目录**没有** LICENSE 文件
-  也没有 package.json `license` 字段。本仓库按该 MIT 声明随包收录许可全文与来源说明：
-  [LICENSES/magpie-bohr-MIT.txt](./LICENSES/magpie-bohr-MIT.txt)。
-- **移植范围**：`src/bohr/` 下 14 个文件 vendor 自上游 `src/`（academic-writing /
-  browser-runtime / chat / config / http / invite-activity / invite-chain / login / models /
-  novice-tasks / novice / quota / rewards，外加本仓库重写的 `manifest.mjs`；上游
-  `manifest.mjs` 读 package.json 的 `magpie` 字段，这里改为纯常量并改 provider id）。
-  上游 `index.mjs` 是它自己的 magpie 插件壳（provider id `bohr`、含 `server()`），本仓库
-  不 vendor；本仓库新增**渠道适配层** `src/bohr.mjs`（magpie 的 `{id, displayName,
-  beginLogin, refresh, expired, catalog, chat, images, video, usage, checkin}` 契约，
-  `loginMethods` 两个入口 + `apiAuth` 粘贴 Key 入口）。
-- **两处有意的行为改动**：
-  1. 内置邀请码从上游默认的 `C3Ey16xb4X27W6c7AOZkot` 换成维护者自己的邀请码
-     `BsUGi8tmUJDwcYMkRU48Ej`（`src/bohr/manifest.mjs` 的 `PROVIDER_INVITE_CODE`）；
-     插件选项 `invite: false` 仍可关闭绑定。
-  2. `src/bohr/invite-chain.mjs` 的状态目录改为 `~/.magpie-providers-hub/`（文件
-     `hub-bohr-invite-chain.json`），不再写 `~/.config/magpie/`；账号槽读取仍走
-     `src/shared.mjs` 的 `magpieAuthPath()`，只认 `hub-bohr` / `hub-bohr#…`。
-- **provider id 冲突**：上游自己占用的 provider id 是 `bohr`；本渠道用 `hub-bohr`，
-  可以同时安装。本机另有第三方包 `magpie-bohrium` 占用的 `bohrium` 槽，与本渠道无关，
-  也不读取；反过来升级到本插件不会继承它们的登录态，需要在 `hub-bohr` 下登录一次。
-- **运行时依赖**：无新增 npm 依赖；上游 13 个模块只用 Node 内置模块（浏览器登录拉起的
-  Chromium 通过 `src/bohr/browser-runtime.mjs` 走 CDP，不引 playwright/puppeteer）。
-- **邀请活动说明**：浏览器/本机登录成功后会在后台自动绑定内置邀请码、30 秒后领客户端
-  注册光子并尝试领学术写作 20000 光子；这是上游原有行为，关掉「邀请活动」选项即不绑定。
-- **商标**：玻尔 / Bohrium / 科学空间及其模型名归其各自权利人所有。本插件只让用户用
-  **自己的账号**访问其已开通的服务。
 
 ### Today 渠道（`hub-today` / `hub-today-intl`）— 协议移植自 iJetLi/dsh-providers-hub
 

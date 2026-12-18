@@ -19,7 +19,7 @@
 // OpenAI 的 JSON（非流式）或 SSE chunk 流（流式）。
 
 import { createHash, randomBytes } from 'node:crypto'
-import { notSignedIn } from './shared.mjs'
+import { notSignedIn, withUsageCredit } from './shared.mjs'
 
 // ── 站点常量 ─────────────────────────────────────────────────────────────
 
@@ -577,7 +577,7 @@ function abortError() {
 /**
  * 轮询直到拿到匹配 threadId 的 assistant 回复。
  * 逐轮 yield `{ type:'delta', text }` 或 `{ type:'replace', text }`（上游改写时）。
- * 完成时 return `{ finalText }`。
+ * 完成时若上游消息带逐请求积分，先 yield `{ type:'usage', usage }`，再 return `{ finalText }`。
  */
 async function* pollReply(product, cookie, ctx, { fetchImpl, signal } = {}) {
   const deadline = Date.now() + product.fetchTimeoutMs
@@ -602,7 +602,14 @@ async function* pollReply(product, cookie, ctx, { fetchImpl, signal } = {}) {
         emitted = full
         yield { type: 'replace', text: full }
       }
-      if (state === 'completed' || match.isFinal === true) return { finalText: full }
+      if (state === 'completed' || match.isFinal === true) {
+        // Today 上游公开实现只暴露套餐百分比余额，没有逐请求 credit 样本。
+        // 这里只做结构保真：消息顶层或 usage 里若给出数值 credit 就原样带出，
+        // 没有就不写，绝不拿余额百分比折算或估算。
+        const usage = withUsageCredit(withUsageCredit(undefined, match), match.usage)
+        if (usage !== undefined) yield { type: 'usage', usage }
+        return { finalText: full }
+      }
     }
     await sleep(interval, signal)
     interval = Math.min(Math.round(interval * 1.5), product.maxPollIntervalMs)
@@ -631,7 +638,7 @@ function errorResponse(error) {
   return new Response(JSON.stringify({ error: { type: error?.signIn ? 'auth_error' : 'provider_error', message } }), { status, headers })
 }
 
-function jsonCompletion(model, content) {
+function jsonCompletion(model, content, usage) {
   const id = `chatcmpl-today-${Date.now().toString(36)}`
   const created = Math.floor(Date.now() / 1000)
   return new Response(JSON.stringify({
@@ -640,6 +647,7 @@ function jsonCompletion(model, content) {
     created,
     model,
     choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+    ...(usage !== undefined ? { usage } : {}),
   }), { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' } })
 }
 
@@ -677,15 +685,17 @@ function sseResponse(generator, onDone) {
 async function* toOpenAiChunks(events, model) {
   const id = `chatcmpl-today-${Date.now().toString(36)}`
   const created = Math.floor(Date.now() / 1000)
-  const chunk = (delta, finish = null) =>
-    `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+  const chunk = (delta, finish = null, usage = undefined) =>
+    `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, finish_reason: finish }], ...(usage !== undefined ? { usage } : {}) })}\n\n`
   yield chunk({ role: 'assistant' })
+  let usage
   for await (const ev of events) {
     if (ev.type === 'delta' && ev.text !== '') yield chunk({ content: ev.text })
     // 流式无法回撤已发内容，改写时把终态全文补发（宿主以最后累积为准的场景可恢复）
     else if (ev.type === 'replace' && ev.text !== '') yield chunk({ content: ev.text })
+    else if (ev.type === 'usage') usage = ev.usage
   }
-  yield chunk({}, 'stop')
+  yield chunk({}, 'stop', usage)
   yield 'data: [DONE]\n\n'
 }
 
@@ -742,17 +752,19 @@ export function makeTodayChannel(product, deps = {}) {
     const events = pollReply(product, cookie, ctx, { fetchImpl, signal })
     if (body?.stream === false) {
       let text = ''
+      let usage
       try {
         for await (const ev of events) {
           if (ev.type === 'delta') text += ev.text
           else if (ev.type === 'replace') text = ev.text
+          else if (ev.type === 'usage') usage = ev.usage
         }
       } catch (error) {
         release()
         return errorResponse(error)
       }
       release()
-      return jsonCompletion(model, text)
+      return jsonCompletion(model, text, usage)
     }
     // 流式：锁持有到整段回复读完。release 交给 sseResponse —— 正常关闭 / 出错 / 客户端
     // 取消（含「读 body 前取消」「读一块后取消」）三处都兜底；真正的「Response 被直接

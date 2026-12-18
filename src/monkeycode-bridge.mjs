@@ -23,6 +23,7 @@
 //    覆盖的是「prompt 文本」，由渠道层在序列化完成后计算）。
 
 import { createHmac } from 'node:crypto'
+import { withUsageCredit } from './shared.mjs'
 
 // ── 签名（协议原语，从 monkeycode.ts 移植）───────────────────────────────
 
@@ -361,7 +362,8 @@ function readUsage(raw) {
     : (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0)
   const output = num(u.output_tokens)
   const thinking = num(u.output_tokens_details?.thinking_tokens)
-  return {
+  // 逐请求积分：上游若在 usage 里带 `credit`（单数、本次消耗）就带上 —— 手拼对象不搬即丢。
+  return withUsageCredit({
     ...(totalInput !== undefined || output !== undefined
       ? {
           prompt_tokens: totalInput ?? 0,
@@ -373,7 +375,7 @@ function readUsage(raw) {
       ? { prompt_tokens_details: { cache_read: cacheRead ?? 0, cache_write: cacheWrite ?? 0 } }
       : {}),
     ...(thinking !== undefined ? { completion_tokens_details: { reasoning_tokens: thinking } } : {}),
-  }
+  }, u)
 }
 
 /** 合并两份**原始 Anthropic usage**（message_start 与 message_delta 各带一半）。 */

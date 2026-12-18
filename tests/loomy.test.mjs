@@ -390,6 +390,74 @@ test('chat：SSE 流式成功仍原样透传（上游故障分类不碰流式分
   } finally { stub.restore() }
 })
 
+// ── 逐请求积分：usage.points_consumed → usage.credit ────────────────────
+//
+// 真机形态：非流式 `usage:{…,"points_consumed":1}`；流式末帧同款。
+// magpie 只认 `usage.credit`，故映射时保留原字段。
+
+test('chat 非流式：points_consumed 映射成 usage.credit，原字段保留、其余不动', async () => {
+  const upstream = {
+    id: 'c1',
+    choices: [{ message: { content: 'OK' } }],
+    usage: { prompt_tokens: 25, completion_tokens: 8, total_tokens: 33, points_consumed: 3 },
+  }
+  const stub = stubFetch([{ match: '/chat/completions', respond: () => json(upstream) }])
+  try {
+    const res = await loomyChannel.chat({ access_token: 'AT' }, { body: chatBody(false) })
+    const body = await res.json()
+    assert.equal(body.usage.credit, 3)
+    assert.equal(body.usage.points_consumed, 3, '原字段保留')
+    assert.equal(body.usage.total_tokens, 33)
+    assert.equal(body.choices[0].message.content, 'OK')
+  } finally { stub.restore() }
+})
+
+test('chat 非流式：没有 points_consumed 时不写 credit 字段', async () => {
+  const stub = stubFetch([{
+    match: '/chat/completions',
+    respond: () => json({ choices: [{ message: { content: 'OK' } }], usage: { prompt_tokens: 1, total_tokens: 1 } }),
+  }])
+  try {
+    const res = await loomyChannel.chat({ access_token: 'AT' }, { body: chatBody(false) })
+    const body = await res.json()
+    assert.equal('credit' in body.usage, false)
+  } finally { stub.restore() }
+})
+
+test('chat 流式：末帧 usage 带 credit，content 帧与 [DONE] 位置不变', async () => {
+  const sse = [
+    'data: {"choices":[{"delta":{"content":"O"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"K"},"finish_reason":"stop"}]}\n\n',
+    'data: {"choices":[],"usage":{"prompt_tokens":22,"completion_tokens":2,"total_tokens":24,"points_consumed":1}}\n\n',
+    'data: [DONE]\n\n',
+  ].join('')
+  const stub = stubFetch([{
+    match: '/chat/completions',
+    respond: () => new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  }])
+  try {
+    const res = await loomyChannel.chat({ access_token: 'AT' }, { body: chatBody(true) })
+    const frames = (await res.text()).split('\n\n').filter((s) => s.trim() !== '')
+    assert.equal(frames.length, 4)
+    assert.match(frames[0], /"content":"O"/)
+    assert.match(frames[1], /"content":"K"/)
+    assert.equal(JSON.parse(frames[2].slice(5)).usage.credit, 1, '末帧 usage 补上 credit')
+    assert.equal(frames[3], 'data: [DONE]', '[DONE] 仍在最后一帧')
+  } finally { stub.restore() }
+})
+
+test('chat 流式：非 JSON 的 data 行与无 usage 的帧原样透传', async () => {
+  const sse = 'data: {"choices":[{"delta":{"content":"x"}}]}\n\ndata: not-json\n\ndata: [DONE]\n\n'
+  const stub = stubFetch([{
+    match: '/chat/completions',
+    respond: () => new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  }])
+  try {
+    const res = await loomyChannel.chat({ access_token: 'AT' }, { body: chatBody(true) })
+    assert.equal(await res.text(), sse)
+  } finally { stub.restore() }
+})
+
 // ── 余额（两池）─────────────────────────────────────────────────────────
 
 test('usage：永久池走 amount/limit 形态（balance 会关进度条）；每日池 span+resetsAt', async () => {

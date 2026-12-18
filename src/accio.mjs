@@ -790,6 +790,12 @@ export async function* accioSseToOpenAi(body, { model, signal } = {}) {
     for (const [key, value] of pairs) {
       if (value !== undefined && (usage[key] === undefined || value > usage[key])) usage[key] = value
     }
+    // 逐请求积分：上游若在 usage_metadata 里带 `credit`（单数、本次消耗）就带走。
+    // 与 token 键同口径取最大值（多帧重复播报）；没有就不写，不按余额差估算。
+    const credit = u.credit
+    if (typeof credit === 'number' && Number.isFinite(credit) && credit >= 0) {
+      if (usage.credit === undefined || credit > usage.credit) usage.credit = credit
+    }
   }
 
   const handlePart = function* (part) {
@@ -865,6 +871,7 @@ export async function* accioSseToOpenAi(body, { model, signal } = {}) {
         total_tokens: usage.total_tokens ?? prompt + completion,
       }
       if (usage.reasoning_tokens !== undefined) out.completion_tokens_details = { reasoning_tokens: usage.reasoning_tokens }
+      if (usage.credit !== undefined) out.credit = usage.credit
       yield `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [], usage: out })}\n\n`
     }
     yield 'data: [DONE]\n\n'

@@ -39,7 +39,7 @@
 
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
-import { assignExpiryBands, debugLog, notSignedIn } from './shared.mjs'
+import { assignExpiryBands, debugLog, notSignedIn, withUsageCredit } from './shared.mjs'
 import { isTrustedLoopbackRequest } from './login-security.mjs'
 
 const PROVIDER = 'astudio'
@@ -981,13 +981,15 @@ function responsesUsageToOpenAi(rawUsage) {
   const outputDetails = rawUsage.output_tokens_details !== null && typeof rawUsage.output_tokens_details === 'object' ? rawUsage.output_tokens_details : undefined
   const cachedTokens = typeof details?.cached_tokens === 'number' ? details.cached_tokens : 0
   const reasoningTokens = typeof outputDetails?.reasoning_tokens === 'number' ? outputDetails.reasoning_tokens : 0
-  return {
+  // 逐请求积分：上游 usage 若带 `credit`（单数、本次请求消耗），原样带回；
+  // 没有就不写 —— 这里的对象是**手拼**的，不显式搬会被丢掉。
+  return withUsageCredit({
     prompt_tokens: inputTokens,
     completion_tokens: outputTokens,
     total_tokens: typeof rawUsage.total_tokens === 'number' ? rawUsage.total_tokens : inputTokens + outputTokens,
     ...(cachedTokens > 0 ? { prompt_tokens_details: { cached_tokens: cachedTokens } } : {}),
     ...(reasoningTokens > 0 ? { completion_tokens_details: { reasoning_tokens: reasoningTokens } } : {}),
-  }
+  }, rawUsage)
 }
 
 /**

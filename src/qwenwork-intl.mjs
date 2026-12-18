@@ -75,7 +75,7 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
-import { debugLog } from './shared.mjs'
+import { debugLog, expiryBandedWindows, withUsageCredit } from './shared.mjs'
 import {
   COSY_CHAT_PATH,
   COSY_MODELS_PATH,
@@ -458,6 +458,7 @@ export async function fetchAccountContext(accessToken, { signal } = {}) {
   const email = nonEmpty(user.email)
   const uid = nonEmpty(user.id) ?? nonEmpty(user.sub) ?? nonEmpty(user.user_id) ?? nonEmpty(user.uid)
   const quota = typeof payload.data?.quota === 'object' && payload.data.quota !== null ? payload.data.quota : undefined
+  const plan = typeof payload.data?.plan === 'object' && payload.data.plan !== null ? payload.data.plan : undefined
   return {
     ok: true,
     identity: {
@@ -465,8 +466,52 @@ export async function fetchAccountContext(accessToken, { signal } = {}) {
       ...(email !== undefined ? { email } : {}),
       ...(uid !== undefined ? { subject: uid, uid } : {}),
     },
+    ...(plan !== undefined ? { plan } : {}),
     ...(quota !== undefined ? { quota } : {}),
   }
+}
+
+/**
+ * 额度卡（magpie windows）：账号上下文里 `quota = { total, used, remaining, exceeded }`。
+ *
+ * 真机 2026-12-16 的 Free 账号：`total: null, used: null, remaining: 700`，只有剩余量、
+ * 没有真实分母，所以这里不编造总额/百分比，只显示「剩余 N」并把 `plan.name` 附在后面。
+ * 上游将来给出 total/used 时再按真实值算百分比。
+ */
+export async function usage(credential, { signal } = {}) {
+  const token = nonEmpty(credential?.access_token) ?? nonEmpty(credential?.access)
+    ?? nonEmpty(credential?.accessToken)
+  if (token === undefined) {
+    return [{ name: '积分余额', used: 0, display: '未登录（缺少访问令牌）' }]
+  }
+  const context = await fetchAccountContext(token, { signal })
+  if (!context.ok) {
+    return [{ name: '积分余额', used: 0, display: context.error ?? '额度查询失败' }]
+  }
+  const quota = context.quota
+  const remaining = typeof quota?.remaining === 'number' && Number.isFinite(quota.remaining)
+    ? quota.remaining
+    : undefined
+  if (remaining === undefined) {
+    return [{ name: '积分余额', used: 0, display: '响应未包含额度字段' }]
+  }
+  const total = typeof quota.total === 'number' && Number.isFinite(quota.total) && quota.total > 0
+    ? quota.total
+    : undefined
+  const planName = nonEmpty(context.plan?.name)
+  // 走共享的滚动指针工具（新渠道门禁：出现「到期」字样的文件必须用它，不能手拼窗口）
+  const windows = expiryBandedWindows([{
+    label: '积分余额',
+    remaining,
+    ...(total !== undefined ? { poolTotal: total } : {}),
+  }])
+  const planSuffix = planName !== undefined ? ` · ${planName}` : ''
+  if (quota.exceeded === true || remaining <= 0) {
+    windows[0].display = `已用尽（剩余 ${remaining}）${planSuffix}`
+  } else if (planSuffix !== '') {
+    windows[0].display += planSuffix
+  }
+  return windows
 }
 
 /**
@@ -994,11 +1039,13 @@ export function parseCosyStream(text) {
   return { chunks, error, done, usage }
 }
 
-const normalizeUsage = (u) => ({
+// 逐请求积分：内层 chunk 的 usage 若带 `credit`（单数、本次消耗）就原样带回；
+// 这里是手拼对象，不显式搬会被丢掉。没有就不写，不按额度差估算。
+const normalizeUsage = (u) => withUsageCredit({
   prompt_tokens: Number(u?.prompt_tokens ?? 0),
   completion_tokens: Number(u?.completion_tokens ?? 0),
   total_tokens: Number(u?.total_tokens ?? (Number(u?.prompt_tokens ?? 0) + Number(u?.completion_tokens ?? 0))),
-})
+}, u)
 
 /** 只保留 delta 的正文/思考/工具三段，拼成 chat.completion.chunk 的 SSE 文本。 */
 function cosyChunksToSse({ chunks, usage }) {
@@ -1433,6 +1480,7 @@ export const qwenworkIntlChannel = {
   expired,
   catalog,
   chat,
+  usage,
   /** 国际站没有签到端点 → inactive（绝不用 failed，会把卡片涂红）。 */
   checkin: () => ({ outcome: 'inactive' }),
 }

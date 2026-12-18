@@ -1,3 +1,5 @@
+import { withUsageCredit } from './shared.mjs'
+
 // OpenAI ↔ Anthropic 翻译桥 —— 请求体构造 + SSE 反向翻译 + JSON 反向翻译。
 // 源自 v0.4.x 的 minimax-bridge.mjs（MiniMax 国际版 Anthropic 端点，同协议），
 // v0.9.0 起作为通用桥供 baizhi（百智云，Anthropic Messages 协议）复用。
@@ -275,7 +277,8 @@ function readUsage(raw) {
   const input = num(u.input_tokens)
   const output = num(u.output_tokens)
   const thinking = num(u.output_tokens_details?.thinking_tokens)
-  return {
+  // 逐请求积分：上游若在 usage 里带 `credit`（单数、本次消耗）就带上 —— 这里是手拼对象，不搬即丢。
+  return withUsageCredit({
     ...(input !== undefined || output !== undefined
       ? {
           prompt_tokens: input ?? 0,
@@ -285,7 +288,7 @@ function readUsage(raw) {
       : {}),
     ...(input !== undefined ? { prompt_tokens_details: { cache_read: num(u.cache_read_input_tokens) ?? 0 } } : {}),
     ...(thinking !== undefined ? { completion_tokens_details: { reasoning_tokens: thinking } } : {}),
-  }
+  }, u)
 }
 
 /** 合并两份**原始 Anthropic usage**（message_start 与 message_delta 各带一半）。 */

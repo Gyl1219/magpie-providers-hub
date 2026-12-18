@@ -280,8 +280,64 @@ test('账号上下文：走 gateway 的 /api/v1/adapter/user、include 三件、
     assert.equal(out.identity.email, 'n@example.com')
     assert.equal(out.identity.uid, 'af25a663-0000', 'COSY 的 Cosy-User 就要这个 uid')
     assert.equal(out.identity.subject, 'af25a663-0000')
+    assert.equal(out.plan.name, 'Free', 'plan.name 供额度卡显示（700 credits / Free）')
     assert.equal(out.quota.credits, 552.33, '界面上那 700 credits 就是这条的 quota')
   } finally { stub.restore() }
+})
+
+test('额度卡片：真实 Free 形状（total/used 为 null，只有 remaining）只显示剩余，plan.name 附后', async () => {
+  const stub = stubFetch(() => json({
+    data: {
+      plan: { pid: 'subscription-sgp-free', name: 'Free' },
+      quota: { total: null, used: null, remaining: 700, exceeded: false },
+    },
+  }))
+  try {
+    const rows = await qwenworkIntlChannel.usage({ access_token: 'AT-1' })
+    assert.deepEqual(rows, [{
+      name: '积分余额 · 永久',
+      used: 0,
+      display: '剩余 700 · Free',
+    }], '没有真实分母时 used 为 0；plan 名不单独占行')
+    const sent = stub.calls[0]
+    assert.match(sent.url, new RegExp(`^${ACCOUNT_CONTEXT}\\?`))
+    assert.equal(new URL(sent.url).searchParams.get('include'), 'user,plan,quota')
+    assert.equal(sent.init.headers.authorization, 'Bearer AT-1')
+  } finally { stub.restore() }
+})
+
+test('额度卡片：上游给 total/used 时按真实值算百分比并发 amount/limit', async () => {
+  const stub = stubFetch(() => json({
+    data: {
+      plan: { name: 'Pro' },
+      quota: { total: 1000, used: 300, remaining: 700, exceeded: false },
+    },
+  }))
+  try {
+    const rows = await qwenworkIntlChannel.usage({ access: 'AT-2' })
+    assert.deepEqual(rows, [{
+      name: '积分余额 · 永久',
+      used: 30,
+      display: '剩余 700 · Pro',
+    }])
+  } finally { stub.restore() }
+})
+
+test('额度卡片：缺 token / 缺 quota / HTTP 失败都出说明条，不抛错', async () => {
+  const noToken = await qwenworkIntlChannel.usage({})
+  assert.equal(noToken[0].display, '未登录（缺少访问令牌）')
+
+  const missing = stubFetch(() => json({ data: { plan: { name: 'Free' } } }))
+  try {
+    const rows = await qwenworkIntlChannel.usage({ access_token: 'AT-1' })
+    assert.equal(rows[0].display, '响应未包含额度字段')
+  } finally { missing.restore() }
+
+  const broken = stubFetch(() => new Response('nope', { status: 500 }))
+  try {
+    const rows = await qwenworkIntlChannel.usage({ access_token: 'AT-1' })
+    assert.match(rows[0].display, /HTTP 500/)
+  } finally { broken.restore() }
 })
 
 test('身份：账号上下文拿不到时退 issuer 的 /user/info，并剥 {data:{user}}', async () => {
@@ -982,7 +1038,7 @@ test('渠道对象：id/displayName/login 别名/inactive/兜底目录来自上�
   assert.equal(typeof qwenworkIntlChannel.chat, 'function')
   assert.equal(typeof qwenworkIntlChannel.refresh, 'function')
   assert.equal(typeof qwenworkIntlChannel.expired, 'function')
-  assert.equal(qwenworkIntlChannel.usage, undefined, '国际站额度只走账号上下文，不写 usage（写了就得走 banding）')
+  assert.equal(typeof qwenworkIntlChannel.usage, 'function', '额度卡片：账号上下文 quota → 积分余额窗口')
 })
 
 test('beginLogin：立刻返回、自己在浏览器里打开**授权页**（opened 语义），本地只留状态页', async () => {

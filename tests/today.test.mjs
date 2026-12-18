@@ -270,6 +270,77 @@ test('chat 流式：SSE chunk 含 delta 与 [DONE]', async () => {
   } finally { stub.restore() }
 })
 
+/** 回复消息带逐请求积分（测试用上游字段位置：usage.credit 或顶层 credit）。 */
+function routesWithCredit(credit, { nested = true } = {}) {
+  const item = {
+    threadId: 'thread-1',
+    role: 'assistant',
+    state: 'completed',
+    body: { parts: [{ messageType: 'text', content: { text: '你好，我是 Today' } }] },
+  }
+  if (nested) item.usage = { credit }
+  else item.credit = credit
+  return happyRoutes({ conversations: json({ items: [item] }) })
+}
+
+const parseSseFrames = (text) => text.split('\n\n')
+  .filter((block) => block.startsWith('data: ') && block !== 'data: [DONE]')
+  .map((block) => JSON.parse(block.slice('data: '.length)))
+
+test('chat 非流式：上游 usage.credit / 顶层 credit 原样落到 OpenAI usage', async () => {
+  for (const [credit, nested] of [[1.25, true], [0.5, false]]) {
+    const stub = installFetch(routesWithCredit(credit, { nested }))
+    try {
+      const channel = makeTodayChannel(TODAY)
+      const res = await channel.chat(
+        { cookie: `session_token=credit-${credit}-${nested ? 'n' : 't'}` },
+        { body: { model: 'deepseek-v4.1-flash', stream: false, messages: [{ role: 'user', content: '在吗' }] } },
+      )
+      const data = await res.json()
+      assert.equal(data.choices[0].message.content, '你好，我是 Today')
+      assert.deepEqual(data.usage, { credit })
+    } finally { stub.restore() }
+  }
+})
+
+test('chat 非流式：上游没有 credit 不写 usage，字符串/负数也不认', async () => {
+  for (const [label, credit] of [['none', undefined], ['string', '1.5'], ['negative', -1]]) {
+    const stub = installFetch(routesWithCredit(credit, { nested: credit !== undefined }))
+    try {
+      const channel = makeTodayChannel(TODAY)
+      const res = await channel.chat(
+        { cookie: `session_token=credit-${label}` },
+        { body: { model: 'deepseek-v4.1-flash', stream: false, messages: [{ role: 'user', content: '在吗' }] } },
+      )
+      const data = await res.json()
+      assert.equal('usage' in data, false, `${label}: 不应凭空生成 usage`)
+    } finally { stub.restore() }
+  }
+})
+
+test('chat 流式：带 credit 时只在终帧附 usage，没有时不写', async () => {
+  for (const [label, credit] of [['with-credit', 2.5], ['no-credit', undefined]]) {
+    const stub = installFetch(credit === undefined ? happyRoutes() : routesWithCredit(credit))
+    try {
+      const channel = makeTodayChannel(TODAY)
+      const res = await channel.chat(
+        { cookie: `session_token=stream-credit-${label}` },
+        { body: { model: 'deepseek-v4.1-flash', stream: true, messages: [{ role: 'user', content: '在吗' }] } },
+      )
+      const text = await res.text()
+      const frames = parseSseFrames(text)
+      const terminal = frames.at(-1)
+      assert.equal(terminal.choices[0].finish_reason, 'stop')
+      if (credit === undefined) {
+        assert.equal(frames.some((frame) => 'usage' in frame), false)
+      } else {
+        assert.deepEqual(terminal.usage, { credit })
+        assert.equal(frames.slice(0, -1).some((frame) => 'usage' in frame), false, 'usage 只放终帧')
+      }
+    } finally { stub.restore() }
+  }
+})
+
 // ── 错误分流 ─────────────────────────────────────────────────────────────
 
 test('chat：无 Cookie → 401 且带 X-Magpie-Sign-In', async () => {

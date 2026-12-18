@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { CozeError, cozeFailure, errorBody } from "./cli.mjs";
 import { createToolCallParser, createToolTag, toolInstructions } from "./tool-protocol.mjs";
+import { withUsageCredit } from "../shared.mjs";
 
 const CODE_ORIGIN = "https://code.coze.cn";
 const WEB_ORIGIN = "https://www.coze.cn";
@@ -824,14 +825,16 @@ async function* observeEvents(events, stats, hooks = {}) {
   }
 }
 
-function usageOf(event) {
+export function usageOf(event) {
   const cost = event?.content?.message_end?.token_cost;
   if (!cost) return undefined;
-  return {
+  // 逐请求积分：`token_cost` 若带 `credit`（单数、本次消耗）就原样带上；
+  // 当前实测的 `token_cost` 只有三个 token 键，没有就不写，不按积分余额差估算。
+  return withUsageCredit({
     prompt_tokens: Number(cost.input_tokens) || 0,
     completion_tokens: Number(cost.output_tokens) || 0,
     total_tokens: Number(cost.total_tokens) || 0,
-  };
+  }, cost);
 }
 
 function chunk({ id, created, model, delta, finishReason = null, usage }) {

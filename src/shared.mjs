@@ -366,3 +366,23 @@ export async function fetchWithRetry(fetchOnce, signal, retries = 2) {
   }
   throw lastError
 }
+
+/**
+ * 逐请求积分：上游 usage 里若带 `credit`（单数、数值），原样带到 OpenAI usage 的
+ * `credit` 上 —— magpie 内核读的就是这个键（internal/gateway/chat.go 的
+ * `Credit *float64 \`json:"credit"\``），没有就不写，绝不按余额差估算。
+ *
+ * ⚠️ 只在**重建** usage 的渠道里显式调用：这些渠道会挑几个 token 键手拼新对象，
+ *    顺手把上游的 credit 丢掉。原样透传 response 的渠道不需要（body 未动）。
+ */
+export function withUsageCredit(usage, raw) {
+  const source = typeof raw === 'object' && raw !== null ? raw : {}
+  // ⚠️ 只认 `credit`（单数）。不猜 `credits` / `credit_used` / `points` 一类别名：
+  //    那些键在上游常表示「账号余额」而非「本次请求消耗」，猜错就是把余额记成消耗。
+  const credit = typeof source.credit === 'number' && Number.isFinite(source.credit) && source.credit >= 0
+    ? source.credit
+    : undefined
+  if (credit === undefined) return usage
+  if (usage === undefined || usage === null || typeof usage !== 'object') return { credit }
+  return { ...usage, credit }
+}

@@ -768,6 +768,12 @@ async function chat(credential, { body: openaiBody, signal, renew }) {
     try {
       const parsed = JSON.parse(text)
       if (Array.isArray(parsed?.choices)) {
+        if (withPointsCredit(parsed.usage)) {
+          return new Response(JSON.stringify(parsed), {
+            status: response.status,
+            headers: { 'content-type': contentType || 'application/json; charset=utf-8' },
+          })
+        }
         return new Response(text, {
           status: response.status,
           headers: { 'content-type': contentType || 'application/json; charset=utf-8' },
@@ -797,8 +803,114 @@ async function chat(credential, { body: openaiBody, signal, renew }) {
       { status: response.status >= 400 ? response.status : 502 },
     )
   }
-  // 标准 OpenAI SSE 原样透传（data: 帧 + 空 data: 终止，无加密无信封）
-  return response
+  // 标准 OpenAI SSE（data: 帧 + 空 data: 终止，无加密无信封）；
+  // 唯一改动是把末帧 usage 里的 points_consumed 映射成 magpie 认的 credit。
+  return streamWithPoints(response)
+}
+
+// ── 逐请求积分：points_consumed → usage.credit ─────────────────────────
+//
+// 上游 chat 的 `usage` 里直接带本次请求消耗的积分（`points_consumed`，非流式与
+// 流式末帧都有；真机实测 1 分 = 消耗 1 积分）。magpie 内核只认 `usage.credit`
+// （internal/gateway/chat.go 的 `Credit *float64`），故这里改名映射，原字段保留。
+//
+// ⚠️ 不走 `/points/records` 流水回查：真机实测流水写入有延迟（0/1.5/3/6s 轮询
+//    全查不到本次请求），且条目没有 requestId 可对账 —— 响应体是唯一可靠来源。
+
+/** 把 `usage.points_consumed` 映射成 `usage.credit`（原地改）；命中返回 true。 */
+function withPointsCredit(usage) {
+  if (!usage || typeof usage !== 'object') return false
+  const raw = usage.points_consumed
+  const points = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(points) || points < 0) return false
+  usage.credit = Math.round(points * 100) / 100
+  return true
+}
+
+/** 在一段 SSE 文本里找下一个事件分隔符（`\n\n` 或 `\r\n\r\n`）。 */
+function nextSseDelimiter(buffer) {
+  const lf = buffer.indexOf('\n\n')
+  const crlf = buffer.indexOf('\r\n\r\n')
+  if (lf === -1 && crlf === -1) return null
+  if (crlf !== -1 && (lf === -1 || crlf < lf)) return { index: crlf, length: 4 }
+  return { index: lf, length: 2 }
+}
+
+/**
+ * 流式：把带 `usage` 的 data 帧重写成加了 `credit` 的帧，其余字节原样透传
+ * （`[DONE]`、空行分隔符、非 JSON 的 data 行都不动）。
+ */
+function streamWithPoints(response) {
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+
+  const rewrite = (block) => {
+    const trimmed = block.trim()
+    if (!trimmed.startsWith('data:')) return null
+    const payload = trimmed.slice(5).trim()
+    if (payload === '' || payload === '[DONE]') return null
+    let value
+    try {
+      value = JSON.parse(payload)
+    } catch {
+      return null
+    }
+    if (!withPointsCredit(value?.usage)) return null
+    return `data: ${JSON.stringify(value)}`
+  }
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      let buffer = ''
+      try {
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          for (;;) {
+            const delimiter = nextSseDelimiter(buffer)
+            if (!delimiter) break
+            const block = buffer.slice(0, delimiter.index)
+            const separator = buffer.slice(delimiter.index, delimiter.index + delimiter.length)
+            const rewritten = rewrite(block)
+            controller.enqueue(encoder.encode((rewritten ?? block) + separator))
+            buffer = buffer.slice(delimiter.index + delimiter.length)
+          }
+        }
+        buffer += decoder.decode()
+        if (buffer) {
+          const rewritten = rewrite(buffer)
+          controller.enqueue(encoder.encode(rewritten ?? buffer))
+        }
+        controller.close()
+      } catch (error) {
+        try {
+          controller.error(error)
+        } catch {
+          // 消费者已取消
+        }
+      } finally {
+        try {
+          reader.releaseLock()
+        } catch {
+          // 忽略
+        }
+      }
+    },
+    cancel(reason) {
+      try {
+        reader.cancel(reason)
+      } catch {
+        // 忽略
+      }
+    },
+  })
+
+  const headers = new Headers(response.headers)
+  headers.delete('content-length')
+  headers.delete('content-encoding')
+  return new Response(stream, { status: response.status, statusText: response.statusText, headers })
 }
 
 /**
