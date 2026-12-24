@@ -709,6 +709,80 @@ function recordModelEfforts(modelId, efforts) {
   else modelIndex.push({ id: modelId, efforts })
 }
 
+// ── 429 限流：插件内退避重试 ──────────────────────────────────────────────
+//
+// 真机实测（2026-12-24，同一账号，绕开 magpie 与代理直连 loomyad.xunfei.cn）：
+//   - 429 只出现在 chat；/models 与 /points/records 一直 200，登录态与积分正常；
+//   - 429 在 130~540ms 内就回，正文恒为 rate_limit_error（provider_name
+//     iflytek-spark-loomy-2），既没有 Retry-After 也没有任何 x-ratelimit 头；
+//   - 连打 45 次：11 次 200、34 次 429，两种结果交替出现，没有固定周期；
+//   - 最坏一轮连吃 11 次 429，第 12 次（起算 37.2s）拿到 200 并正常回包。
+// ⇒ 是上游按账号/短时并发的闸门，退避重试能拿到正常回复。把 429 原样透给
+//   magpie 才是坏结果：它被归进额度/限流分支后账号会被 rest，界面全红、之后
+//   几十分钟一次都不再试这个号，而实际积分一分没少。
+const RATE_LIMIT_BUDGET_MS = 45_000
+const RATE_LIMIT_BASE_DELAY_MS = 800
+const RATE_LIMIT_MAX_DELAY_MS = 4_000
+
+/** 可被调用方 abort 打断的 sleep —— 重试期间用户取消要立刻停。 */
+function sleepUnlessAborted(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted === true) {
+      reject(signal.reason ?? new Error('aborted'))
+      return
+    }
+    function onAbort() {
+      clearTimeout(timer)
+      reject(signal.reason ?? new Error('aborted'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+  })
+}
+
+/** 预算内仍被限流：400 + upstream_error，让 magpie 既不停号也不换号白打。 */
+function rateLimitedResponse(attempts, text) {
+  const said = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+  return Response.json(
+    {
+      error: {
+        type: 'upstream_error',
+        code: 'upstream_rate_limited',
+        message: `Loomy 上游限流（HTTP 429）：退避重试 ${attempts} 次仍被拒`
+          + `（${said || '模型服务当前繁忙'}）。这是讯飞网关的短时并发闸门 —— 同一时刻`
+          + '/models 与 /points 正常、积分未扣，不是账号额度用尽；同渠道账号共用同一网关，'
+          + '换号换不来结果，故本次不再重试，稍后重发即可。',
+      },
+    },
+    { status: UPSTREAM_FAULT_STATUS },
+  )
+}
+
+/**
+ * 只对 429 做退避重试：拿到别的状态码立刻返回，交给 chat 原有的
+ * 登录失效 / 上游故障 / 成功解析三态处理。
+ *
+ * 第三个参数只为测试能把预算压到 0（否则用尽预算的用例要真等 45 秒），
+ * 生产路径不传。
+ */
+export async function retryRateLimited(sendOnce, signal, budgetMs = RATE_LIMIT_BUDGET_MS) {
+  const startedAt = Date.now()
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await sendOnce()
+    if (response.status !== 429) return { response }
+    // 读掉 429 的正文（拿原话进错误说明），同时避免未消费的 body 挂着
+    const said = await response.text().catch(() => '')
+    const delay = Math.min(RATE_LIMIT_MAX_DELAY_MS, Math.round(RATE_LIMIT_BASE_DELAY_MS * 1.4 ** attempt))
+    if (Date.now() - startedAt + delay > budgetMs) {
+      return { limited: rateLimitedResponse(attempt + 1, said) }
+    }
+    await sleepUnlessAborted(delay, signal)
+  }
+}
+
 async function chat(credential, { body: openaiBody, signal, renew }) {
   const inner = String(openaiBody?.model ?? '')
   const efforts = effortsOf(inner)
@@ -739,7 +813,13 @@ async function chat(credential, { body: openaiBody, signal, renew }) {
     ...(signal !== undefined ? { signal } : {}),
   })
 
-  let response = await send(credential)
+  // 429 先在插件内退避重试；重试预算用尽再按上游故障（400）出口，
+  // 不让 magpie 把账号 rest 掉。
+  const sendWithRateLimit = (cred) => retryRateLimited(() => send(cred), signal)
+
+  let got = await sendWithRateLimit(credential)
+  if (got.limited !== undefined) return got.limited
+  let response = got.response
   // 业务失败恒 HTTP 200 + code 100002 —— 必须读 body 判，只看状态码会把
   // 「登录失效」误判成成功
   if (typeof renew === 'function' && await looksAuthDead(response)) {
@@ -750,7 +830,9 @@ async function chat(credential, { body: openaiBody, signal, renew }) {
       renewed = undefined
     }
     if (renewed !== undefined) {
-      response = await send(renewed)
+      got = await sendWithRateLimit(renewed)
+      if (got.limited !== undefined) return got.limited
+      response = got.response
     }
   }
 
