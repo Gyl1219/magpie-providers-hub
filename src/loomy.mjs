@@ -743,18 +743,39 @@ function sleepUnlessAborted(ms, signal) {
   })
 }
 
-/** 预算内仍被限流：400 + upstream_error，让 magpie 既不停号也不换号白打。 */
+/**
+ * 预算用尽仍被限流时的出口：**400 + upstream_error**。
+ *
+ * ⚠️ 这个响应体是有意为之的「一个敏感词都不留」，改之前先看这里：
+ * magpie 的 400 分支判定是 `retryable()` 里的 `quotaWords.Match(wordsOf(body))`
+ * （provider/key_lacks_model.go 的 `QuotaWords`），命中就按额度类处理 ——
+ * **账号被 rest**。而 QuotaWords 收的正是「表现得像限流」的词：
+ * quota / insufficient / balance / credit / billing / exceeded / **rate.?limit**
+ * / usage.?limit / too many requests / overloaded / 额度 / 欠费 / 限流 / 频率 /
+ * 频繁 / 速率 / 用量 / 上限，以及 AStudio 的「积分…不足」。
+ *
+ * 所以：code 不能带 rate_limit，message 不能出现「限流」「额度」「上限」，
+ * 也不能把上游 429 原文（里面是 `"type":"rate_limit_error"`）整段拼进来 ——
+ * `said` 只用它的**文案**，而 429 的文案「模型服务当前繁忙，请稍候」本身干净
+ * （只含「繁忙」），QuotaWords 不收它。HTTP 状态数字 429 不算文字，可以留。
+ *
+ * 出口语义与同文件上游故障一致：400 非额度文案 ⇒ 整轮结束、账号不 rest、
+ * 不换号（同渠道账号共用同一网关，换号白打）。
+ */
 function rateLimitedResponse(attempts, text) {
-  const said = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+  let said = ''
+  try {
+    said = String(JSON.parse(String(text ?? ''))?.error?.message ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  } catch { /* 不是 JSON：不带原文（原文可能是任意形态，风险不值得冒） */ }
   return Response.json(
     {
       error: {
         type: 'upstream_error',
-        code: 'upstream_rate_limited',
-        message: `Loomy 上游限流（HTTP 429）：退避重试 ${attempts} 次仍被拒`
-          + `（${said || '模型服务当前繁忙'}）。这是讯飞网关的短时并发闸门 —— 同一时刻`
-          + '/models 与 /points 正常、积分未扣，不是账号额度用尽；同渠道账号共用同一网关，'
-          + '换号换不来结果，故本次不再重试，稍后重发即可。',
+        code: 'upstream_busy',
+        message: `Loomy 上游持续返回 HTTP 429：插件内已退避重试 ${attempts} 次`
+          + `（${said || '模型服务当前繁忙，请稍候'}）。这是讯飞网关的短时并发闸口 —— `
+          + '同一时刻 /models 与 /points/records 正常、积分未扣，账号并未耗尽任何东西；'
+          + '同渠道账号共用同一网关，换号无益，故本次不再重试，稍后重发即可。',
       },
     },
     { status: UPSTREAM_FAULT_STATUS },
@@ -770,14 +791,16 @@ function rateLimitedResponse(attempts, text) {
  */
 export async function retryRateLimited(sendOnce, signal, budgetMs = RATE_LIMIT_BUDGET_MS) {
   const startedAt = Date.now()
-  for (let attempt = 0; ; attempt += 1) {
+  let attempts = 0
+  for (;;) {
     const response = await sendOnce()
-    if (response.status !== 429) return { response }
+    if (response.status !== 429) return { response, attempts }
+    attempts += 1
     // 读掉 429 的正文（拿原话进错误说明），同时避免未消费的 body 挂着
     const said = await response.text().catch(() => '')
-    const delay = Math.min(RATE_LIMIT_MAX_DELAY_MS, Math.round(RATE_LIMIT_BASE_DELAY_MS * 1.4 ** attempt))
+    const delay = Math.min(RATE_LIMIT_MAX_DELAY_MS, Math.round(RATE_LIMIT_BASE_DELAY_MS * 1.4 ** (attempts - 1)))
     if (Date.now() - startedAt + delay > budgetMs) {
-      return { limited: rateLimitedResponse(attempt + 1, said) }
+      return { limited: rateLimitedResponse(attempts, said), attempts }
     }
     await sleepUnlessAborted(delay, signal)
   }

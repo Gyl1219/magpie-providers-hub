@@ -659,13 +659,28 @@ test('catalog：type=video/image 的行保留，capabilities.output 写 video/im
   } finally { stub.restore() }
 })
 
-// ── 429 限流：插件内退避重试 ──────────────────────────────────────────────
+// ── 429：插件内退避重试 ──────────────────────────────────────────────────
 //
 // 真机实测（2026-12-24，绕开 magpie 与代理直连 loomyad.xunfei.cn，同一账号）：
 //   429 只出现在 chat，/models 与 /points/records 一直 200，积分不扣；
 //   连打 45 次 11 次 200 / 34 次 429，最坏一轮连吃 11 次后第 12 次（37.2s）拿到 200。
 // 原样把 429 透给 magpie 会把账号 rest 掉（界面全红、之后几十分钟不再试这个号），
 // 故插件内先退避重试；预算用尽才按上游故障（400）出口。
+
+// magpie 的 QuotaWords（internal/provider/key_lacks_model.go），400 分支命中它
+// 就按额度类处理 ⇒ 账号被 rest。照抄成 JS 正则，用来钉住出口正文：不是要精确
+// 复刻 magpie，是要让「出口正文里出现这些词」这件事在 CI 上直接红。Go 那边是
+// `lazyre.New("(?i)...")`，JS 没有内联 flag，只能写完再 new RegExp 带 'i'。
+const MAGPIE_QUOTA_WORDS = new RegExp(
+  'quota|insufficient|balance|credit|billing'
+  + '|\\bastron points exhausted\\b'
+  + '|积分[^。，、.;!！]{0,8}(?:不足|不够|用完|用尽|用光|耗尽|为\\s*0(?:$|[^.\\d])|为零)'
+  + '|out of budget|budget (exceeded|exhausted)|exceeded'
+  + '|rate.?limit|usage.?limit|limit.?reached|(?:hit|reached) your .*limit|limit.{0,24}resets'
+  + '|too many requests|overloaded'
+  + '|余额|额度|欠费|限流|频率|频繁|速率|套餐|用量|上限',
+  'i',
+)
 
 test('chat：429 两次后成功 → 插件内重试拿到正常回复，不把 429 透给 magpie', async () => {
   let calls = 0
@@ -685,7 +700,7 @@ test('chat：429 两次后成功 → 插件内重试拿到正常回复，不把 
   } finally { stub.restore() }
 })
 
-test('retryRateLimited：预算耗尽 → 400 upstream_rate_limited（AGENTS 的其余状态码路径未触碰）', async () => {
+test('retryRateLimited：预算耗尽 → 400 upstream_busy，正文不含任何 magpie QuotaWords', async () => {
   const stub = stubFetch([{
     match: '/chat/completions',
     respond: () => json({ error: { message: '模型服务当前繁忙，请稍候', type: 'rate_limit_error', code: 429 } }, 429),
@@ -698,12 +713,17 @@ test('retryRateLimited：预算耗尽 → 400 upstream_rate_limited（AGENTS 的
       0,
     )
     assert.ok(got.limited !== undefined, '预算 0 → 不重试，直接出口')
-    assert.equal(got.limited.status, 400, '出口 400：magpie 400 非额度文案 ⇒ 一次即止、账号不 rest')
-    const err = (await got.limited.json()).error
+    assert.equal(got.limited.status, 400, '出口 400：非额度文案 ⇒ 一次即止、账号不 rest')
+    // 整个 JSON 正文（含 code / message / 上游原文）都不许命中 QuotaWords，
+    // 否则 magpie 仍按额度类处理、账号照旧被 rest，这次改动就白做。
+    const raw = await got.limited.text()
+    assert.equal(MAGPIE_QUOTA_WORDS.test(raw), false, `正文命中了 magpie QuotaWords：${raw}`)
+    const err = JSON.parse(raw).error
     assert.equal(err.type, 'upstream_error')
-    assert.equal(err.code, 'upstream_rate_limited')
-    assert.match(err.message, /429/, 'message 带上真实状态码')
-    assert.match(err.message, /不是账号额度用尽/, '文案说清不是额度问题，避免误判')
+    assert.equal(err.code, 'upstream_busy')
+    assert.match(err.message, /429/, 'message 带上真实状态码（纯数字不算文字）')
+    assert.match(err.message, /积分未扣/, '文案说清账号没被扣，避免被读成额度问题')
+    assert.equal(got.attempts, 1, '预算 0 时只打一次上游（attempts 就是真实请求数）')
     assert.equal(stub.calls.length, 1, '预算 0 时只打一次上游')
   } finally { stub.restore() }
 })
@@ -719,7 +739,7 @@ test('retryRateLimited：非 429（402 额度不足）原样返回，不进重�
       undefined,
       0,
     )
-    assert.equal(got.limited, undefined, '402 是唯一会换号的出口，绝不能吞成限流')
+    assert.equal(got.limited, undefined, '402 是唯一会换号的出口，绝不能吞成新出口')
     assert.equal(got.response.status, 402)
     assert.equal(stub.calls.length, 1)
   } finally { stub.restore() }
