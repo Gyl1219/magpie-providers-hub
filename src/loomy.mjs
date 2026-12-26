@@ -759,20 +759,27 @@ function sleepUnlessAborted(ms, signal) {
  * `said` 只用它的**文案**，而 429 的文案「模型服务当前繁忙，请稍候」本身干净
  * （只含「繁忙」），QuotaWords 不收它。HTTP 状态数字 429 不算文字，可以留。
  *
+ * `said` 仍是从上游 `error.message` 来的，防它哪天改文案带上 quota / limit /
+ * 「限流」之类的词：进 message 之前先过 SAFE_WORDS，命中就丢掉、用默认文案。
+ *
  * 出口语义与同文件上游故障一致：400 非额度文案 ⇒ 整轮结束、账号不 rest、
  * 不换号（同渠道账号共用同一网关，换号白打）。
  */
+const SAFE_WORDS = /quota|insufficient|balance|credit|billing|rate.?limit|too many requests|overloaded|exceeded|余额|额度|欠费|限流|频率|频繁|速率|套餐|用量|上限/i
+
 function rateLimitedResponse(attempts, text) {
   let said = ''
   try {
-    said = String(JSON.parse(String(text ?? ''))?.error?.message ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+    const saidRaw = String(JSON.parse(String(text ?? ''))?.error?.message ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+    said = SAFE_WORDS.test(saidRaw) ? '' : saidRaw // 命中就不用它
   } catch { /* 不是 JSON：不带原文（原文可能是任意形态，风险不值得冒） */ }
   return Response.json(
     {
       error: {
         type: 'upstream_error',
         code: 'upstream_busy',
-        message: `Loomy 上游持续返回 HTTP 429：插件内已退避重试 ${attempts} 次`
+        // attempts 是真实请求数（含最后一次 429），不是「重试次数」
+        message: `Loomy 上游持续返回 HTTP 429：已连续 ${attempts} 次收到 HTTP 429`
           + `（${said || '模型服务当前繁忙，请稍候'}）。这是讯飞网关的短时并发闸口 —— `
           + '同一时刻 /models 与 /points/records 正常、积分未扣，账号并未耗尽任何东西；'
           + '同渠道账号共用同一网关，换号无益，故本次不再重试，稍后重发即可。',

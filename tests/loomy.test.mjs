@@ -725,6 +725,27 @@ test('retryRateLimited：预算耗尽 → 400 upstream_busy，正文不含任何
     assert.match(err.message, /积分未扣/, '文案说清账号没被扣，避免被读成额度问题')
     assert.equal(got.attempts, 1, '预算 0 时只打一次上游（attempts 就是真实请求数）')
     assert.equal(stub.calls.length, 1, '预算 0 时只打一次上游')
+    assert.match(err.message, /已连续 1 次收到 HTTP 429/, '文案说「连续 N 次收到」，不是「重试 N 次」')
+  } finally { stub.restore() }
+})
+
+test('retryRateLimited：上游 429 文案带 quota/limit 时被丢掉，不会随出口漏成 QuotaWords', async () => {
+  const stub = stubFetch([{
+    match: '/chat/completions',
+    // 上游哪天把文案改成带 quota 的句子（评审实测过：命中 QuotaWords 就会 rest 账号）
+    respond: () => json({ error: { message: 'Your quota exceeded, rate limit: 50/min', type: 'rate_limit_error', code: 429 } }, 429),
+  }])
+  try {
+    const got = await retryRateLimited(
+      () => fetch('https://loomyad.xunfei.cn/api/v1/chat/completions', { method: 'POST' }),
+      undefined,
+      0,
+    )
+    assert.ok(got.limited !== undefined)
+    const raw = await got.limited.text()
+    assert.equal(MAGPIE_QUOTA_WORDS.test(raw), false, `上游文案没被丢掉，漏进了 QuotaWords：${raw}`)
+    assert.equal(raw.includes('quota'), false, '带 quota 的上游文案必须整句丢掉')
+    assert.match(JSON.parse(raw).error.message, /模型服务当前繁忙/, '丢掉后回落默认文案')
   } finally { stub.restore() }
 })
 

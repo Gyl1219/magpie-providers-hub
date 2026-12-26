@@ -238,8 +238,10 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
   改动等于白做。所以 code 用 `upstream_busy` 而不是带 `rate_limit` 的名字，
   文案不写「限流／额度／上限」，也不整段拼上游 429 原文（里面是
   `"type":"rate_limit_error"`），只取它的 `error.message` 文案（「模型服务当前
-  繁忙，请稍候」本身干净）。`tests/loomy.test.mjs` 用照抄的 QuotaWords 正则把
-  这条钉住，改文案改 code 都会红。
+  繁忙，请稍候」本身干净）；上游文案进 message 前还要过 `SAFE_WORDS`
+  兜底，命中（哪天上游文案带了 quota / limit / 限流）就整句丢掉、回落默认文案。
+  `tests/loomy.test.mjs` 用照抄的 QuotaWords 正则把这条钉住，改文案改 code
+  都会红。
   402 额度不足仍原样透出，换号路径未触碰；
 - 会话 14 天、无 refresh 端点（诚实标记，过期重新登录）；双积分钱包
   （永久 + 每日 5000）分开计算，每日池带北京午夜重置点；签到
