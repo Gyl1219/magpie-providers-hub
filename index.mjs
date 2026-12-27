@@ -5,7 +5,7 @@
 //   来自原项目：账号渠道、EAC 授权流程、本地服务与管理界面。
 //   本仓库新增：Magpie 供应商接口、浏览器管理入口、兼容测试。
 //
-// **一个插件，十六条随包供应商**：每个渠道是 magpie 里一条独立供应商
+// **一个插件，十七条随包供应商**：每个渠道是 magpie 里一条独立供应商
 // （`hub-astudio`、`hub-accio`…），各自登录 / 额度 / 开关 / 故障转移。
 // 模型 id 由 magpie 拼成 `hub-astudio/glm-5.3`（渠道前缀不再出现在我们返回的目录里）。
 //
@@ -56,7 +56,7 @@ import { dirname, join } from 'node:path'
  */
 const here = dirname(fileURLToPath(import.meta.url))
 const lazy = {}
-for (const name of ['lingxi', 'marvis', 'marvis-private', 'doubaowork', 'dola', 'qiniu', 'loomy', 'monkeycode', 'baizhi', 'qwenwork-intl', 'coze']) {
+for (const name of ['lingxi', 'marvis', 'marvis-private', 'doubaowork', 'dola', 'qiniu', 'loomy', 'monkeycode', 'baizhi', 'qwenwork-intl', 'coze', 'quwork', 'doubao', 'modelscope', 'codely']) {
   const file = join(here, 'src', `${name}.mjs`)
   if (existsSync(file)) {
     try {
@@ -89,6 +89,14 @@ export const HubAutoclawCnPlugin = makeHubPlugin(autoclawCnChannel)
 export const HubBaizhiPlugin = lazy.baizhi ? makeHubPlugin(lazy.baizhi.baizhiChannel) : undefined
 export const HubQwenworkIntlPlugin = lazy['qwenwork-intl'] ? makeHubPlugin(lazy['qwenwork-intl'].qwenworkIntlChannel) : undefined
 // 上面这条是千问办公（国际版），随包发售；文件不在时导出 undefined。
+// QuWork（quwork.cn）：浏览器登录读会话、sk- token 推理、积分查询；provider id hub-quwork
+export const HubQuworkPlugin = lazy.quwork ? makeHubPlugin(lazy.quwork.quworkChannel) : undefined
+// 豆包（Doubao，字节跳动）：粘贴会话 Cookie；目录/对话/额度/签到；provider id hub-doubao
+export const HubDoubaoPlugin = lazy.doubao ? makeHubPlugin(lazy.doubao.doubaoChannel) : undefined
+// ModelScope（魔搭，阿里）：粘贴 ms- Key；OpenAI 兼容推理、魔粒余额；provider id hub-modelscope
+export const HubModelscopePlugin = lazy.modelscope ? makeHubPlugin(lazy.modelscope.modelscopeChannel) : undefined
+// Codely（团结引擎）：设备码登录；积分按桶；换发 sk- 键签名推理；provider id hub-codely
+export const HubCodelyPlugin = lazy.codely ? makeHubPlugin(lazy.codely.codelyChannel) : undefined
 // Today 国内 / 国际（cookie 型，随包发布）：两站账号/Cookie/配额独立，两条供应商
 export const HubTodayPlugin = makeHubPlugin(todayChannel)
 export const HubTodayIntlPlugin = makeHubPlugin(todayIntlChannel)
@@ -117,6 +125,10 @@ export const HUB_PLUGINS = {
   ...(HubBaizhiPlugin === undefined ? {} : { HubBaizhiPlugin }),
   ...(HubQwenworkIntlPlugin === undefined ? {} : { HubQwenworkIntlPlugin }),
   ...(HubCozePlugin === undefined ? {} : { HubCozePlugin }),
+  ...(HubQuworkPlugin === undefined ? {} : { HubQuworkPlugin }),
+  ...(HubDoubaoPlugin === undefined ? {} : { HubDoubaoPlugin }),
+  ...(HubModelscopePlugin === undefined ? {} : { HubModelscopePlugin }),
+  ...(HubCodelyPlugin === undefined ? {} : { HubCodelyPlugin }),
 }
 
 // ⚠️ 只导出**数组/对象**这类非函数值（测试用）。函数导出 = 一个供应商，别乱加。

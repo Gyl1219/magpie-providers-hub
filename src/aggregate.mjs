@@ -72,6 +72,10 @@ const lazyChannels = {
   'qwenwork-intl': './qwenwork-intl.mjs',
   // 扣子：providerId 裸写 `coze`（渠道自己声明，见 src/coze.mjs）
   coze: './coze.mjs',
+  quwork: './quwork.mjs',
+  doubao: './doubao.mjs',
+  modelscope: './modelscope.mjs',
+  codely: './codely.mjs',
 }
 const lazyLoaded = {}
 for (const [name, rel] of Object.entries(lazyChannels)) {
@@ -134,6 +138,10 @@ const CHANNELS = [
   ...(lazyLoaded.baizhi ? [lazyLoaded.baizhi] : []),
   ...(lazyLoaded['qwenwork-intl'] ? [lazyLoaded['qwenwork-intl']] : []),
   ...(lazyLoaded.coze ? [lazyLoaded.coze] : []),
+  ...(lazyLoaded.quwork ? [lazyLoaded.quwork] : []),
+  ...(lazyLoaded.doubao ? [lazyLoaded.doubao] : []),
+  ...(lazyLoaded.modelscope ? [lazyLoaded.modelscope] : []),
+  ...(lazyLoaded.codely ? [lazyLoaded.codely] : []),
 ]
 
 /**

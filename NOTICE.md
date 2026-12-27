@@ -24,7 +24,7 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 协议细节来自对**公开 Web 端点**的实测观察（请求路径、参数、响应结构），
 不是逆向任何客户端二进制，也不分发任何第三方代码。
 
-随包 16 条渠道的协议来源与推理端点（端点按源码实际，`{…}` 表示运行时拼的基址）：
+随包 20 条渠道的协议来源与推理端点（端点按源码实际，`{…}` 表示运行时拼的基址）：
 
 | 渠道 | 归属 | 登录 | 推理端点 |
 |---|---|---|---|
@@ -40,6 +40,10 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 | `today` / `today-intl` | Today（国内 / 国际） | 粘贴会话 Cookie | `{apiBase}/v1/messages` + 轮询（**非** OpenAI 兼容，见下） |
 | `qwenwork-intl` | 千问办公（国际版，qwenwork.ai） | 包装器设备流：浏览器内完成登录，插件轮询取票（对话已真机跑通；整条登录/续期尚未真机验证） | `{gateway}/algo/api/v2/service/pro/sse/agent_chat_generation`（COSY 信封 SSE，`/algo/*` 需 COSY 签名） |
 | `coze` | 扣子 Coze（coze.cn） | 官方 Coze CLI 的 OAuth 客户端 + 设备码（`api.coze.cn/api/permission/oauth2`；设备码授权页需人工确认，目录/对话/额度已真机验证） | `integration.coze.cn/api/v3/chat/completions`（原生工具调用通道，以 `X-Coze-Runtime-Platform: local` / `X-Coze-Project-Env: DEV` 自称本地 DEV 运行时）；project 通道走 `code.coze.cn` 的云端桥接，会把对话发到用户自己的扣子编程项目、尽力删除 |
+| `quwork` | QuWork（quwork.cn） | 独立浏览器登录读 `localStorage` 会话（CDP）/ 粘贴模型令牌；未真机验证 | `llm.quwork.cn/v1/chat/completions`（Bearer `llm_token`，`Accept` 流式时写 `text/event-stream`）；积分查询走 `llm.rrzu.com/api/user/self`（Bearer `access_token`） |
+| `doubao` | 豆包 Doubao（字节跳动，`www.doubao.com`） | 粘贴会话 Cookie（`sessionid` / `ttwid`）；未真机验证 chat | `www.doubao.com/chat/completion`（cookie 鉴权，ByteDance 三行帧 `id:/event:/data:`）；目录 `/alice/slot/action_bar_v3/brief_list`、额度 `/alice/commerce/sale/subscription/overview/`、签到 `/alice/ug/campaign/landing/{get,checkin}`（query `a_bogus` 由内置 bdms SDK 在 `node:vm` 沙箱签名） |
+| `modelscope` | ModelScope 魔搭（阿里） | 粘贴访问令牌 `ms-…`（长期静态，无 refresh） | `api-inference.modelscope.cn|.ai/v1/chat/completions`（OpenAI 兼容，Bearer）；目录 `{base}/v1/models`、余额 `www.modelscope.{cn,ai}/openapi/v1/magicubes/balance`、流水 `/openapi/v1/magicubes/transactions` |
+| `codely` | Codely 团结引擎（Unity 中国，`codely.tuanjie.cn`） | 自有设备码登录（浏览器确认，插件轮询取票，access JWT 约 365 天） | `codely-litellm.tuanjie.cn/v1/chat/completions`（OpenAI 兼容；每次先 `/api/api-token/cli-api-key` 换发 sk- 键，附 `X-Codely-Signature` 与 `x-litellm-session-id`）；目录 `/api/model-status`、额度 `/api/user/usage/summary` |
 
 `hub-marvis` 只保留 QQ/微信隔离浏览器 OAuth 与轮换 refresh；
 不包含读取其它进程内存或导入本机登录态的实现。新域名与 OAuth app id 待 maintainer 确认，

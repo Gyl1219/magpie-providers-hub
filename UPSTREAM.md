@@ -31,6 +31,12 @@
 `magpie-coze-home@0.9.2` 的实现（`src/coze/`，许可与署名见
 [NOTICE.md](./NOTICE.md) 与 [LICENSES/magpie-coze-home-MIT.txt](./LICENSES/magpie-coze-home-MIT.txt)）。
 
+另一条不是从原项目移植的是 `doubao`（豆包）渠道：它移植自 codearts
+（gitee `iJetLi/deepseek-harness-codearts`，MIT）的 `src/doubao*.ts`，按本仓 hub 渠道契约
+重写为 `src/doubao.mjs` + `src/doubao-tools.mjs`，并随包内置其官方 bdms 签名 SDK
+（`src/assets/doubao-bdms-sdk.173db50026.js`，sha256 钉扎）；与 `qurwork`（QuWork）同源项目，
+但豆包与 QuWork 是两个不同产品。
+
 因此这里没有 `UPSTREAM_SYNC.md` —— 没有要同步的上游代码树。
 
 ## 无法独立实现的部分

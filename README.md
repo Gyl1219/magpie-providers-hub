@@ -21,15 +21,16 @@ Magpie / OpenCode 供应商插件 —— 把 **DSH Providers Hub 里的渠道**�
 **不依赖 DSH**，不依赖 DSH 桌面版是否运行：登录、续期（渠道支持时）、模型目录、请求转发
 全部在插件内完成。
 
-## 形态：一个插件，十六条随包供应商（+ 本机按需渠道）
+## 形态：一个插件，二十条随包供应商（+ 本机按需渠道）
 
-**装一次，Magpie 里出现十六条供应商**，一个渠道一条：
+**装一次，Magpie 里出现二十条供应商**，一个渠道一条：
 
 ```
 hub-astudio   hub-accio   hub-lobsterai   hub-magicrew   hub-magicrew-intl
 hub-autoclaw   hub-autoclaw-cn   hub-loomy   hub-monkeycode
 hub-monkeycode-intl   hub-qiniu   hub-marvis   hub-today   hub-today-intl
-hub-qwenwork-intl   coze
+hub-qwenwork-intl   coze   hub-quwork
+hub-doubao   hub-modelscope   hub-codely
 ```
 
 扣子是**唯一不戴 `hub-` 前缀的供应商**（id 裸写 `coze`，理由见「coze（扣子 Coze）」一节）：
@@ -92,7 +93,7 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 
 ## 当前渠道
 
-**随包 16 条**（下表前 16 行）+ 1 条本机按需（`baizhi`，末行，不随包）。
+**随包 20 条**（下表前 20 行）+ 1 条本机按需（`baizhi`，末行，不随包）。
 
 | 渠道 id | 供应商 id | 归属 | 登录方式 | 模型 | 续期 |
 |---|---|---|---|---|---|
@@ -112,6 +113,10 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 | `today-intl` | `hub-today-intl` | Today 国际站（today.ai） | 同上（账号与 Cookie 完全独立） | 同上 | ❌ 同左 |
 | `qwenwork-intl` | `hub-qwenwork-intl` | 千问办公（国际版，qwenwork.ai） | 包装器设备流（浏览器内完成登录，插件轮询取票；**对话已真机跑通，整条登录/续期尚未真机验证**） | `/algo/api/v2/model/list`（COSY 签名） | ✅ `deviceToken/refresh`（包装器 client，轮换落槽；⚠️ 续期仅过 mock） |
 | `coze` | `coze`（裸 id） | 扣子 Coze（coze.cn） | 官方 Coze CLI 的 OAuth 客户端 + 设备码（浏览器确认后插件轮询取票；**设备码授权页需人工确认；目录/对话/额度已真机验证**） | 远端目录（失败退 14 条兜底表） | ✅ `/api/permission/oauth2/token`（refresh_token 轮换，落槽） |
+| `quwork` | `hub-quwork` | QuWork（quwork.cn） | 独立浏览器登录读 `localStorage` 会话（CDP）/ 粘贴模型令牌；**未真机验证** | `GET /v1/models`（仅下发 id，窗口/输出/识图从 13 条兜底表补） | ❌ 模型令牌无换发端点（网页 access_token 可刷新，只影响积分） |
+| `doubao` | `hub-doubao` | 豆包 Doubao（字节跳动） | 粘贴会话 Cookie（`sessionid` / `ttwid`）；**未真机验证** | `POST /alice/slot/action_bar_v3/brief_list`（失败退 15 条兜底表） | ❌ 无程序化续期（Cookie 过期重贴） |
+| `modelscope` | `hub-modelscope` | ModelScope 魔搭（阿里） | 粘贴访问令牌（`ms-…`，长期静态） | `GET /v1/models`（仅 id，窗口/模态从 36 条兜底表补） | ❌ 静态 Key 无续期 |
+| `codely` | `hub-codely` | Codely 团结引擎（Unity 中国） | 自有设备码登录（浏览器确认，插件轮询取票） | `GET /api/model-status`（`modelGroup` 当 id） | ✅ `/auth/refresh`（access JWT 约 365 天） |
 | `baizhi` | `hub-baizhi` | 百智云（BaiZhiCloud，本机按需） | 粘贴 API Key（sk-…）| `/api/anthropic/v1/models`（Anthropic 协议） | ❌ 静态 Key 无续期（长期有效） |
 
 ### baizhi（百智云，**本机按需、不随包**）
@@ -165,9 +170,90 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
 - **来源与许可**：移植自 npm 包 `magpie-coze-home@0.9.2`（作者 jinghong993，MIT），
   原包 LICENSE 全文随包（`LICENSES/magpie-coze-home-MIT.txt`），署名见 NOTICE.md。
 - **真机验证（2026-12-12，本机已有扣子账号）**：目录拉到 14 条（project 10 / integration 4）、
-  额度读到「扣子积分 剩余 180」、integration 与 project 两条路由各发一条消息均 200（回「在的」）、
-  登录取 clientId（`config get clientId` → `….app.coze`）跑通。**唯一没走的是设备码授权页的人工
-  确认**（需要人在浏览器点「允许」，脚本无法代点）；`@coze/cli` 缺失时登录会直接报错而不是静默失败。
+   额度读到「扣子积分 剩余 180」、integration 与 project 两条路由各发一条消息均 200（回「在的」）、
+   登录取 clientId（`config get clientId` → `….app.coze`）跑通。**唯一没走的是设备码授权页的人工
+   确认**（需要人在浏览器点「允许」，脚本无法代点）；`@coze/cli` 缺失时登录会直接报错而不是静默失败。
+
+### quwork（QuWork）
+
+QuWork（`quwork.cn`）—— 移植自 codearts 的 `qurwork` 系列实现，本仓统一用 id `quwork`
+（上游源码里拼作 `qurwork`，多一个 r，按用户拍板纠正）。
+
+- **两条凭据、两个域**：模型推理走 `https://llm.quwork.cn/v1`，Bearer `llm_token`（`sk-…`，
+  登录时下发一次，无换发端点）；积分查询走 `https://llm.rrzu.com`，Bearer `access_token`
+  （网页登录态，约 2h 过期，可 `/api/user/refresh` 换新，只影响积分展示）。
+- **登录**：独立可见 Chromium 打开 `quwork.cn/chat/login`，CDP 读
+  `localStorage['quwork-chat-auth'].session` 取 `accessToken` / `llmToken` / `user`；
+  `llmToken` 空白（未激活账号）不算登录成功。也支持粘贴 `llm_token` 仅做推理。
+- **请求头**：`qurworkHeaders(token, accept)` 的第二参是 **Accept**：`Content-Type` 恒
+  `application/json`，只有流式时 `Accept` 写 `text/event-stream`（旧实现把 event-stream
+  写进 Content-Type，上游 400 `Model name not specified`）。
+- **模型**：远端 `/v1/models` 只下发 id / name / ability_tags，**不含上下文字段**；
+  窗口、输出上限、识图能力从 13 条兜底表按 id 补，查不到就留空、绝不编造。对话模型过滤
+  image/video/audio/embedding 标签与 embedding/tts/image/seedream 等 id 模式。
+- **额度**：`GET /api/user/self` 的 `points_entitlement` 读三桶（订阅 / 永久 / 限时积分），
+  订阅桶带 `expires_at` 分档；上游只给限时积分聚合标量、不给到期时刻，label 标明「到期未知」。
+  self 返回 401 时用旧 access_token 换票重试一次；积分失败不影响推理。无签到端点，
+  `checkin()` 恒 `inactive`。
+- **逐请求积分**：chat 原样透传上游 Response（不重建 body），上游若带 `usage.credit` 自动落盘。
+- **真机验证**：未做。本机无 QuWork 账号，登录 / 目录 / 对话 / 额度只按上游协议与 mock 核过形状。
+
+### doubao（豆包 Doubao）
+
+豆包（`www.doubao.com`，字节跳动）—— 移植自 codearts 的 `src/doubao*.ts`。
+
+- **鉴权**：cookie 会话（`sessionid` / `sid_tt` / `ttwid`…），无 Bearer。**粘贴会话 Cookie** 登录
+  （`a=1; b=2`、`Cookie:` 前缀、整段 cURL 都能自动抽出；超 8KB 判为误贴整页而拒绝）；
+  无程序化续期，Cookie 过期只能重新粘贴。
+- **设备身份**：签到/对话 query 的 `device_id` / `web_id` / `tea_uuid` 由 `sessionid` 确定性派生
+  19 位数字（每账号一套，规避「同设备每天一次」配额）。
+- **对话**：`POST /chat/completion`（`aid=582478`）回 ByteDance 三行帧（`id:` / `event:` / `data:`，
+  非标准 SSE）；插件抽 `block_type===10000` 正文与 `10040` 父块下的思考，重编成 OpenAI 兼容的
+  `chat.completion` / `data:` 流；流内 `error_code` 转错误、401/403 打 `x-magpie-sign-in: expired`。
+- **目录**：`POST /alice/slot/action_bar_v3/brief_list`（`bot_id=7338286299411103781`），按
+  `model_item_key` 去重，保留远端窗口 `total_window_size` 与思考档位；失败退 15 条兜底表。
+- **额度**：`POST /alice/commerce/sale/subscription/overview/`（`product_line=membership`），
+  窗口走 `expiryBandedWindows` 分档；`window_limits` 缺失时回落 `quota_balance_overview.summaries`
+  （到期未知）。金额是千分位字符串、`end_time` 是毫秒。
+- **签到**：`node:vm` 沙箱跑随包内置官方 bdms SDK（sha256 钉扎 `4be42e52…`）产 `a_bogus`，
+  先 `landing/get` 再 `landing/checkin`；映射 claimed / 已签 claimed / 无活动 inactive / 过期 failed。
+- **工具**：豆包无 function-calling 通道，工具走**提示词模拟**（`doubao-tool` 围栏 → OpenAI `tool_calls`）。
+- **真机验证**：未做 chat（本机无豆包 Cookie），登录 / 目录 / 对话 / 额度 / 签到按上游协议与 mock 核过形状，
+  内置 SDK 沙箱已实测能签出 16 字符 `a_bogus`。
+
+### modelscope（ModelScope 魔搭）
+
+魔搭社区（`api-inference.modelscope.cn/v1`，国际站 `.ai`）—— 移植自 codearts 的 `src/modelscope*.ts`。
+
+- **鉴权**：**粘贴访问令牌**（`ms-` 开头的长期 API Key，`^ms-[A-Za-z0-9_-]{16,}$`），无 refresh、
+  无浏览器登录；`.cn` 与 `.ai` 是两个账号体系、Key 不通用，站点用插件选项 `modelscopeRegion`
+  （`cn` 默认 / `intl`）显式指定，不自动探测。
+- **对话**：`POST {baseUrl}/chat/completions`，标准 OpenAI 兼容，请求体原样透传（保留 `stream` 与
+  `usage`），只补 `Authorization: Bearer <ms-key>` 与 UA；`Accept` 按用途区分（目录 JSON、对话 SSE）。
+- **目录**：`GET {baseUrl}/models` 只下发 id/object/owned_by，窗口与模态从内置 **36 条兜底表**补；
+  已下线模型仍会出现在目录里，按「精确 → 剥日期快照 → 同族前缀」四级匹配回落兜底，避免选到已停服模型。
+- **额度**：`GET {siteBase}/openapi/v1/magicubes/balance`（Bearer Key 直接 200，返回 total/available/
+  frozen 魔粒），单窗「魔粒余额」——永久桶、无到期、不走分档；流水 `…/openapi/v1/magicubes/transactions`
+  用于只读判定签到状态，不伪造。
+- **错误分级**：上下文超限文本判据优先于 429/402，避免把「超长」误记成额度冷却封号。
+- **真机验证**：未做 chat（本机无 ms- Key）；目录 / 余额 / 流水 / 对话按上游协议与 mock 核过形状。
+
+### codely（Codely 团结引擎）
+
+团结引擎 Codely（`codely.tuanjie.cn`）—— 移植自 codearts 的 `src/codely*.ts`。
+
+- **鉴权**：自有设备码轮询登录：`POST /auth/device/initiate`（`provider=unity`）→ 浏览器打开
+  `verification_uri_complete` 确认 → `GET /auth/device/poll` 轮询到 `authorized/completed` →
+  `POST /auth/device/exchange` 换 `access_token` / `refresh_token`（均 JWT，access 约 365 天）。
+- **对话**：`POST https://codely-litellm.tuanjie.cn/v1/chat/completions`（OpenAI 兼容）；每次先用
+  `access_token` 打 `GET /api/api-token/cli-api-key` 换发 `sk-` 键，再带 `Authorization: Bearer <cli_api_key>`
+  + `X-Codely-Signature` + `x-litellm-session-id` 推理。签名 `v1.<ts>.<sig>`：`sig = HMAC-SHA256(signingKey,
+  "v1\n<pathname>\n<ts>")`（base64url），`signingKey = HMAC(HMAC(SECRET,"codely-signing-v1"), cli_api_key)`；
+  只覆盖 pathname，body/query 不参与，时间窗 ±300s。
+- **目录**：`GET /api/model-status` 取 `modelGroup` 当模型 id（不把 status 拼进展示名）。
+- **额度**：`GET /api/user/usage/summary`（`X-User-Agent: codely-vscode/4.3.0`），`remaining_points` 是
+  **字符串**，逐桶映射，解析不出不回落 0；`is_exhausted` 或单桶 `exhausted` 标已用光。
+- **真机验证**：未做（本机无 Codely 账号）；签名 / 目录 / 额度 / 对话按上游源码与 mock 核过形状。
 
 ### autoclaw / autoclaw-cn（AutoClaw 国际版 / 国内版）
 
@@ -223,26 +309,6 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
   4–15 秒或 -1 由模型定、请求体 3 MiB 上限；取视频文件的跳转只跟随公网 https
   或同源地址，且**不回传会话 token**）。真机只验到「任务查询通路上游返回
   404 not_found」这一步——本机账号目录当前只有两个 chat 模型，**生成本身未真机跑通**；
-- **429 先在插件内退避重试**：上游讯飞的 chat 有短时并发闸门——同一时刻
-  `/models`、`/points/records` 一直 200、积分不扣，只有 chat 回 429
-  （`rate_limit_error`，无 `Retry-After`）。真机实测连打 45 次：11 次 200 /
-  34 次 429 交替出现，最坏一轮连吃 11 次后第 12 次（37.2s）拿到正常回复。
-  插件按 800ms 起、1.4 倍退避、单次请求总预算 45 秒重试；预算用尽才按上游
-  故障（400 + `upstream_busy`）出口，**不再把 429 原样透给 magpie**——那会把
-  账号 rest 掉（界面全红、之后几十分钟不再试这个号），而实际积分一分没少。
-  ⚠️ 这个 400 的正文刻意避开了 magpie 的 `QuotaWords`
-  （`internal/provider/key_lacks_model.go`：`quota|insufficient|balance|credit|
-  billing|exceeded|rate.?limit|too many requests|overloaded|余额|额度|欠费|
-  限流|频率|速率|用量|上限` 等）——400 分支就是 `retryable()` 里的
-  `quotaWords.Match(wordsOf(body))`，一旦命中仍按额度类处理、账号照旧被 rest，
-  改动等于白做。所以 code 用 `upstream_busy` 而不是带 `rate_limit` 的名字，
-  文案不写「限流／额度／上限」，也不整段拼上游 429 原文（里面是
-  `"type":"rate_limit_error"`），只取它的 `error.message` 文案（「模型服务当前
-  繁忙，请稍候」本身干净）；上游文案进 message 前还要过 `SAFE_WORDS`
-  兜底，命中（哪天上游文案带了 quota / limit / 限流）就整句丢掉、回落默认文案。
-  `tests/loomy.test.mjs` 用照抄的 QuotaWords 正则把这条钉住，改文案改 code
-  都会红。
-  402 额度不足仍原样透出，换号路径未触碰；
 - 会话 14 天、无 refresh 端点（诚实标记，过期重新登录）；双积分钱包
   （永久 + 每日 5000）分开计算，每日池带北京午夜重置点；签到
   alreadyProcessed 如实报 claimed（不是 done）。
@@ -598,7 +664,7 @@ src/aggregate.mjs          供应商工厂：makeHubPlugin(channel)、模块级�
 src/shared.mjs             凭据存取、信封解析、到期分档
 src/login-security.mjs     loopback 登录页的同源校验（token + Origin 双判据）
 
-# 渠道（随包 16 条）
+# 渠道（随包 20 条）
 src/astudio.mjs            讯飞 AStudio（极验 + 短信 / 密码 / 微信，本地载体页）
 src/accio.mjs              Accio Work（阿里，OAuth PKCE + 工具分片合并）
 src/lobsterai.mjs          LobsterAI（有道，信封 + 裸 SSE 对话）
@@ -618,10 +684,16 @@ src/qwenwork-intl.mjs      千问办公（国际版，设备流登录 / COSY 信
 src/qwenwork-intl-cosy.mjs 千问办公国际站的 COSY 签名（chat/catalog）
 src/coze.mjs               扣子 Coze 适配层（渠道契约：login / catalog / chat / usage）
 src/coze/*.mjs             扣子上游实现（auth / cli / home / inference / models /
-                           project-chat / tool-protocol / usage，共 8 个文件，移植自
-                           magpie-coze-home@0.9.2，MIT；上游的 provider.mjs 是它自己的
-                           magpie 插件形态，未 vendor）
+                            project-chat / tool-protocol / usage，共 8 个文件，移植自
+                            magpie-coze-home@0.9.2，MIT；上游的 provider.mjs 是它自己的
+                            magpie 插件形态，未 vendor）
 LICENSES/magpie-coze-home-MIT.txt  扣子上游的 LICENSE 全文
+src/quwork.mjs             QuWork（浏览器登录读会话 / sk- token 推理 / 网页登录态查积分）
+src/doubao.mjs             豆包 Doubao（粘贴 Cookie / 三行帧对话 / 目录 / 额度 / 沙箱签名签到）
+src/doubao-tools.mjs       豆包工具提示词模拟（doubao-tool 围栏 → OpenAI tool_calls）
+src/assets/doubao-bdms-sdk.173db50026.js  豆包签到签名用的官方 bdms SDK（163KB，sha256 钉扎）
+src/modelscope.mjs         ModelScope 魔搭（粘贴 ms- Key / OpenAI 兼容对话 / 目录+36 条兜底 / 魔粒余额）
+src/codely.mjs             Codely 团结引擎（设备码登录 / 换发 sk- 键签名推理 / 积分按桶）
 # 本机按需（不在 package.json 的 files 里，装了包也没有）
 src/baizhi.mjs             百智云（Anthropic 协议，粘贴 sk-）
 src/anthropic-bridge.mjs   Anthropic 协议适配（baizhi 用）
