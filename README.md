@@ -223,6 +223,26 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
   4–15 秒或 -1 由模型定、请求体 3 MiB 上限；取视频文件的跳转只跟随公网 https
   或同源地址，且**不回传会话 token**）。真机只验到「任务查询通路上游返回
   404 not_found」这一步——本机账号目录当前只有两个 chat 模型，**生成本身未真机跑通**；
+- **429 先在插件内退避重试**：上游讯飞的 chat 有短时并发闸门——同一时刻
+  `/models`、`/points/records` 一直 200、积分不扣，只有 chat 回 429
+  （`rate_limit_error`，无 `Retry-After`）。真机实测连打 45 次：11 次 200 /
+  34 次 429 交替出现，最坏一轮连吃 11 次后第 12 次（37.2s）拿到正常回复。
+  插件按 800ms 起、1.4 倍退避、单次请求总预算 45 秒重试；预算用尽才按上游
+  故障（400 + `upstream_busy`）出口，**不再把 429 原样透给 magpie**——那会把
+  账号 rest 掉（界面全红、之后几十分钟不再试这个号），而实际积分一分没少。
+  ⚠️ 这个 400 的正文刻意避开了 magpie 的 `QuotaWords`
+  （`internal/provider/key_lacks_model.go`：`quota|insufficient|balance|credit|
+  billing|exceeded|rate.?limit|too many requests|overloaded|余额|额度|欠费|
+  限流|频率|速率|用量|上限` 等）——400 分支就是 `retryable()` 里的
+  `quotaWords.Match(wordsOf(body))`，一旦命中仍按额度类处理、账号照旧被 rest，
+  改动等于白做。所以 code 用 `upstream_busy` 而不是带 `rate_limit` 的名字，
+  文案不写「限流／额度／上限」，也不整段拼上游 429 原文（里面是
+  `"type":"rate_limit_error"`），只取它的 `error.message` 文案（「模型服务当前
+  繁忙，请稍候」本身干净）；上游文案进 message 前还要过 `SAFE_WORDS`
+  兜底，命中（哪天上游文案带了 quota / limit / 限流）就整句丢掉、回落默认文案。
+  `tests/loomy.test.mjs` 用照抄的 QuotaWords 正则把这条钉住，改文案改 code
+  都会红。
+  402 额度不足仍原样透出，换号路径未触碰；
 - 会话 14 天、无 refresh 端点（诚实标记，过期重新登录）；双积分钱包
   （永久 + 每日 5000）分开计算，每日池带北京午夜重置点；签到
   alreadyProcessed 如实报 claimed（不是 done）。

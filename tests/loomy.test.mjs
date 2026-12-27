@@ -19,6 +19,7 @@ const {
   buildLoomyWechatQrImageUrl,
   pollLoomyWechatOnce,
   LOOMY_WECHAT_POLL_STATUS,
+  retryRateLimited,
   ACCESS_KEY_ID,
   ACCESS_KEY_SECRET,
 } = await import('../src/loomy.mjs')
@@ -655,5 +656,112 @@ test('catalog：type=video/image 的行保留，capabilities.output 写 video/im
     assert.equal(models['plain-chat'].capabilities.output, undefined, 'chat 分支保持原样（未加 output）')
     assert.equal(models['plain-chat'].tool_call, true)
     assert.equal(Object.hasOwn(models, 'emb'), false, 'embedding 等类型不进目录')
+  } finally { stub.restore() }
+})
+
+// ── 429：插件内退避重试 ──────────────────────────────────────────────────
+//
+// 真机实测（2026-12-24，绕开 magpie 与代理直连 loomyad.xunfei.cn，同一账号）：
+//   429 只出现在 chat，/models 与 /points/records 一直 200，积分不扣；
+//   连打 45 次 11 次 200 / 34 次 429，最坏一轮连吃 11 次后第 12 次（37.2s）拿到 200。
+// 原样把 429 透给 magpie 会把账号 rest 掉（界面全红、之后几十分钟不再试这个号），
+// 故插件内先退避重试；预算用尽才按上游故障（400）出口。
+
+// magpie 的 QuotaWords（internal/provider/key_lacks_model.go），400 分支命中它
+// 就按额度类处理 ⇒ 账号被 rest。照抄成 JS 正则，用来钉住出口正文：不是要精确
+// 复刻 magpie，是要让「出口正文里出现这些词」这件事在 CI 上直接红。Go 那边是
+// `lazyre.New("(?i)...")`，JS 没有内联 flag，只能写完再 new RegExp 带 'i'。
+const MAGPIE_QUOTA_WORDS = new RegExp(
+  'quota|insufficient|balance|credit|billing'
+  + '|\\bastron points exhausted\\b'
+  + '|积分[^。，、.;!！]{0,8}(?:不足|不够|用完|用尽|用光|耗尽|为\\s*0(?:$|[^.\\d])|为零)'
+  + '|out of budget|budget (exceeded|exhausted)|exceeded'
+  + '|rate.?limit|usage.?limit|limit.?reached|(?:hit|reached) your .*limit|limit.{0,24}resets'
+  + '|too many requests|overloaded'
+  + '|余额|额度|欠费|限流|频率|频繁|速率|套餐|用量|上限',
+  'i',
+)
+
+test('chat：429 两次后成功 → 插件内重试拿到正常回复，不把 429 透给 magpie', async () => {
+  let calls = 0
+  const stub = stubFetch([{
+    match: '/chat/completions',
+    respond: () => {
+      calls += 1
+      if (calls <= 2) return json({ error: { message: '模型服务当前繁忙，请稍候', type: 'rate_limit_error', code: 429 } }, 429)
+      return json({ id: 'x', choices: [{ message: { content: 'OK' } }] })
+    },
+  }])
+  try {
+    const res = await loomyChannel.chat({ access_token: 'AT' }, { body: chatBody() })
+    assert.equal(calls, 3, '两次 429 后第三次成功')
+    assert.equal(res.status, 200, '重试成功就正常透传')
+    assert.equal((await res.json()).choices[0].message.content, 'OK')
+  } finally { stub.restore() }
+})
+
+test('retryRateLimited：预算耗尽 → 400 upstream_busy，正文不含任何 magpie QuotaWords', async () => {
+  const stub = stubFetch([{
+    match: '/chat/completions',
+    respond: () => json({ error: { message: '模型服务当前繁忙，请稍候', type: 'rate_limit_error', code: 429 } }, 429),
+  }])
+  try {
+    // 预算传 0：第一次 429 即判定用尽，用例不用真等 45 秒。
+    const got = await retryRateLimited(
+      () => fetch('https://loomyad.xunfei.cn/api/v1/chat/completions', { method: 'POST' }),
+      undefined,
+      0,
+    )
+    assert.ok(got.limited !== undefined, '预算 0 → 不重试，直接出口')
+    assert.equal(got.limited.status, 400, '出口 400：非额度文案 ⇒ 一次即止、账号不 rest')
+    // 整个 JSON 正文（含 code / message / 上游原文）都不许命中 QuotaWords，
+    // 否则 magpie 仍按额度类处理、账号照旧被 rest，这次改动就白做。
+    const raw = await got.limited.text()
+    assert.equal(MAGPIE_QUOTA_WORDS.test(raw), false, `正文命中了 magpie QuotaWords：${raw}`)
+    const err = JSON.parse(raw).error
+    assert.equal(err.type, 'upstream_error')
+    assert.equal(err.code, 'upstream_busy')
+    assert.match(err.message, /429/, 'message 带上真实状态码（纯数字不算文字）')
+    assert.match(err.message, /积分未扣/, '文案说清账号没被扣，避免被读成额度问题')
+    assert.equal(got.attempts, 1, '预算 0 时只打一次上游（attempts 就是真实请求数）')
+    assert.equal(stub.calls.length, 1, '预算 0 时只打一次上游')
+    assert.match(err.message, /已连续 1 次收到 HTTP 429/, '文案说「连续 N 次收到」，不是「重试 N 次」')
+  } finally { stub.restore() }
+})
+
+test('retryRateLimited：上游 429 文案带 quota/limit 时被丢掉，不会随出口漏成 QuotaWords', async () => {
+  const stub = stubFetch([{
+    match: '/chat/completions',
+    // 上游哪天把文案改成带 quota 的句子（评审实测过：命中 QuotaWords 就会 rest 账号）
+    respond: () => json({ error: { message: 'Your quota exceeded, rate limit: 50/min', type: 'rate_limit_error', code: 429 } }, 429),
+  }])
+  try {
+    const got = await retryRateLimited(
+      () => fetch('https://loomyad.xunfei.cn/api/v1/chat/completions', { method: 'POST' }),
+      undefined,
+      0,
+    )
+    assert.ok(got.limited !== undefined)
+    const raw = await got.limited.text()
+    assert.equal(MAGPIE_QUOTA_WORDS.test(raw), false, `上游文案没被丢掉，漏进了 QuotaWords：${raw}`)
+    assert.equal(raw.includes('quota'), false, '带 quota 的上游文案必须整句丢掉')
+    assert.match(JSON.parse(raw).error.message, /模型服务当前繁忙/, '丢掉后回落默认文案')
+  } finally { stub.restore() }
+})
+
+test('retryRateLimited：非 429（402 额度不足）原样返回，不进重试', async () => {
+  const stub = stubFetch([{
+    match: '/chat/completions',
+    respond: () => json({ error: { message: '积分余额不足，请获取积分后再试', type: 'insufficient_quota', code: 402 } }, 402),
+  }])
+  try {
+    const got = await retryRateLimited(
+      () => fetch('https://loomyad.xunfei.cn/api/v1/chat/completions', { method: 'POST' }),
+      undefined,
+      0,
+    )
+    assert.equal(got.limited, undefined, '402 是唯一会换号的出口，绝不能吞成新出口')
+    assert.equal(got.response.status, 402)
+    assert.equal(stub.calls.length, 1)
   } finally { stub.restore() }
 })

@@ -709,6 +709,110 @@ function recordModelEfforts(modelId, efforts) {
   else modelIndex.push({ id: modelId, efforts })
 }
 
+// ── 429 限流：插件内退避重试 ──────────────────────────────────────────────
+//
+// 真机实测（2026-12-24，同一账号，绕开 magpie 与代理直连 loomyad.xunfei.cn）：
+//   - 429 只出现在 chat；/models 与 /points/records 一直 200，登录态与积分正常；
+//   - 429 在 130~540ms 内就回，正文恒为 rate_limit_error（provider_name
+//     iflytek-spark-loomy-2），既没有 Retry-After 也没有任何 x-ratelimit 头；
+//   - 连打 45 次：11 次 200、34 次 429，两种结果交替出现，没有固定周期；
+//   - 最坏一轮连吃 11 次 429，第 12 次（起算 37.2s）拿到 200 并正常回包。
+// ⇒ 是上游按账号/短时并发的闸门，退避重试能拿到正常回复。把 429 原样透给
+//   magpie 才是坏结果：它被归进额度/限流分支后账号会被 rest，界面全红、之后
+//   几十分钟一次都不再试这个号，而实际积分一分没少。
+const RATE_LIMIT_BUDGET_MS = 45_000
+const RATE_LIMIT_BASE_DELAY_MS = 800
+const RATE_LIMIT_MAX_DELAY_MS = 4_000
+
+/** 可被调用方 abort 打断的 sleep —— 重试期间用户取消要立刻停。 */
+function sleepUnlessAborted(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted === true) {
+      reject(signal.reason ?? new Error('aborted'))
+      return
+    }
+    function onAbort() {
+      clearTimeout(timer)
+      reject(signal.reason ?? new Error('aborted'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+  })
+}
+
+/**
+ * 预算用尽仍被限流时的出口：**400 + upstream_error**。
+ *
+ * ⚠️ 这个响应体是有意为之的「一个敏感词都不留」，改之前先看这里：
+ * magpie 的 400 分支判定是 `retryable()` 里的 `quotaWords.Match(wordsOf(body))`
+ * （provider/key_lacks_model.go 的 `QuotaWords`），命中就按额度类处理 ——
+ * **账号被 rest**。而 QuotaWords 收的正是「表现得像限流」的词：
+ * quota / insufficient / balance / credit / billing / exceeded / **rate.?limit**
+ * / usage.?limit / too many requests / overloaded / 额度 / 欠费 / 限流 / 频率 /
+ * 频繁 / 速率 / 用量 / 上限，以及 AStudio 的「积分…不足」。
+ *
+ * 所以：code 不能带 rate_limit，message 不能出现「限流」「额度」「上限」，
+ * 也不能把上游 429 原文（里面是 `"type":"rate_limit_error"`）整段拼进来 ——
+ * `said` 只用它的**文案**，而 429 的文案「模型服务当前繁忙，请稍候」本身干净
+ * （只含「繁忙」），QuotaWords 不收它。HTTP 状态数字 429 不算文字，可以留。
+ *
+ * `said` 仍是从上游 `error.message` 来的，防它哪天改文案带上 quota / limit /
+ * 「限流」之类的词：进 message 之前先过 SAFE_WORDS，命中就丢掉、用默认文案。
+ *
+ * 出口语义与同文件上游故障一致：400 非额度文案 ⇒ 整轮结束、账号不 rest、
+ * 不换号（同渠道账号共用同一网关，换号白打）。
+ */
+const SAFE_WORDS = /quota|insufficient|balance|credit|billing|rate.?limit|too many requests|overloaded|exceeded|余额|额度|欠费|限流|频率|频繁|速率|套餐|用量|上限/i
+
+function rateLimitedResponse(attempts, text) {
+  let said = ''
+  try {
+    const saidRaw = String(JSON.parse(String(text ?? ''))?.error?.message ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+    said = SAFE_WORDS.test(saidRaw) ? '' : saidRaw // 命中就不用它
+  } catch { /* 不是 JSON：不带原文（原文可能是任意形态，风险不值得冒） */ }
+  return Response.json(
+    {
+      error: {
+        type: 'upstream_error',
+        code: 'upstream_busy',
+        // attempts 是真实请求数（含最后一次 429），不是「重试次数」
+        message: `Loomy 上游持续返回 HTTP 429：已连续 ${attempts} 次收到 HTTP 429`
+          + `（${said || '模型服务当前繁忙，请稍候'}）。这是讯飞网关的短时并发闸口 —— `
+          + '同一时刻 /models 与 /points/records 正常、积分未扣，账号并未耗尽任何东西；'
+          + '同渠道账号共用同一网关，换号无益，故本次不再重试，稍后重发即可。',
+      },
+    },
+    { status: UPSTREAM_FAULT_STATUS },
+  )
+}
+
+/**
+ * 只对 429 做退避重试：拿到别的状态码立刻返回，交给 chat 原有的
+ * 登录失效 / 上游故障 / 成功解析三态处理。
+ *
+ * 第三个参数只为测试能把预算压到 0（否则用尽预算的用例要真等 45 秒），
+ * 生产路径不传。
+ */
+export async function retryRateLimited(sendOnce, signal, budgetMs = RATE_LIMIT_BUDGET_MS) {
+  const startedAt = Date.now()
+  let attempts = 0
+  for (;;) {
+    const response = await sendOnce()
+    if (response.status !== 429) return { response, attempts }
+    attempts += 1
+    // 读掉 429 的正文（拿原话进错误说明），同时避免未消费的 body 挂着
+    const said = await response.text().catch(() => '')
+    const delay = Math.min(RATE_LIMIT_MAX_DELAY_MS, Math.round(RATE_LIMIT_BASE_DELAY_MS * 1.4 ** (attempts - 1)))
+    if (Date.now() - startedAt + delay > budgetMs) {
+      return { limited: rateLimitedResponse(attempts, said), attempts }
+    }
+    await sleepUnlessAborted(delay, signal)
+  }
+}
+
 async function chat(credential, { body: openaiBody, signal, renew }) {
   const inner = String(openaiBody?.model ?? '')
   const efforts = effortsOf(inner)
@@ -739,7 +843,13 @@ async function chat(credential, { body: openaiBody, signal, renew }) {
     ...(signal !== undefined ? { signal } : {}),
   })
 
-  let response = await send(credential)
+  // 429 先在插件内退避重试；重试预算用尽再按上游故障（400）出口，
+  // 不让 magpie 把账号 rest 掉。
+  const sendWithRateLimit = (cred) => retryRateLimited(() => send(cred), signal)
+
+  let got = await sendWithRateLimit(credential)
+  if (got.limited !== undefined) return got.limited
+  let response = got.response
   // 业务失败恒 HTTP 200 + code 100002 —— 必须读 body 判，只看状态码会把
   // 「登录失效」误判成成功
   if (typeof renew === 'function' && await looksAuthDead(response)) {
@@ -750,7 +860,9 @@ async function chat(credential, { body: openaiBody, signal, renew }) {
       renewed = undefined
     }
     if (renewed !== undefined) {
-      response = await send(renewed)
+      got = await sendWithRateLimit(renewed)
+      if (got.limited !== undefined) return got.limited
+      response = got.response
     }
   }
 
