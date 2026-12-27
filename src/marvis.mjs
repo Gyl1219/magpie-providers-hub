@@ -744,9 +744,10 @@ async function chat(acct, request, opts = {}) {
     //
     //    「guid 是否随请求带」这一项在 L0NE-6 复核（2026-12-02）后删掉：它在能走到这行
     //    时永远不是「缺失」——`acctOf()` 对 openid/accessToken/guid 三样缺一返回
-    //    undefined，`parseCredential()` 的 JSON 路径与竖线路径也都过 `requireComplete()`
-    //    再抛「凭据不完整，缺少：…」。缺 guid 的凭据根本发不出请求、走不到这条 4100404
-    //    文案；写它只会让报障人以为还有「设备 guid 缺失」这一种可自查的情况。
+    //    undefined（:327），`chat` 入口 `acctOf(credential) ?? parseCredentialRaw(credential)`
+    //    在缺 guid 时已抛错转 401（:2141-2153），到不了这条 4100404 分支。缺 guid 的
+    //    凭据根本发不出请求；写在文案里只会让报障人以为还有「设备 guid 缺失」这一种
+    //    可自查的情况。
     const slot = parsed?.model ?? '(未指定)'
     return errorResponse(
       503,
@@ -755,7 +756,7 @@ async function chat(acct, request, opts = {}) {
         + `服务端只回这条通用文案，没有给出具体成因，因此不能断定重试一定有效。`
         + `已排除一项：不是 uskey 用尽（uskey 每次请求现签）。`
         + `可自查：槽位 ${slot}、loginType ${acct.loginType ?? '1'}`
-        + `（guid 若缺失，你会先看到「凭据不完整，缺少：guid」，而不是这条）。`
+        + `（缺 guid 的凭据过不了凭据校验，401 在这条之前）。`
         + `该槽位自 2026-11-14 起就是本插件的默认上行槽位（所有用户同一个），`
         + `单凭这条文案推不出是账号、设备还是槽位被拦；本机一次实测里换账号、换槽位、`
         + `换请求头形态均无改善，所以别把重试当解法——继续拿真账号试只会消耗信任度，`
