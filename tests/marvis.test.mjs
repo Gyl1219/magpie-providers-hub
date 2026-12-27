@@ -313,7 +313,11 @@ if (!existsSync(MARVIS_URL)) {
       assert.ok(!/uskey 用完/.test(error.message), '不得声称 uskey 用尽')
       // 观察到的槽位要带出来，用户才能自查是不是该槽位未授权
       assert.ok(error.message.includes('deepseek-v4-pro-external'), '文案应带出槽位名')
-      assert.ok(/guid 已随请求带/.test(error.message), '文案应带出 guid 状态')
+      // 设备 guid 这一项删了（L0NE-6 2026-12-02 复核）：acctOf() / requireComplete()
+      // 都要求 guid 非空，能走到这行时 guid 必然「已随请求带」，写着只会让人以为还能
+      // 自查出「缺失」。要断言的是：这行不再把 guid 当可自查项。
+      assert.ok(!/guid 已随请求带/.test(error.message), '文案不应再输出「guid 已随请求带」这一自查项')
+      assert.ok(!/设备 guid/.test(error.message), '文案不应再列设备 guid 为可自查项')
     })
   })
 
