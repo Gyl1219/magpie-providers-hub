@@ -309,10 +309,11 @@ if (!existsSync(MARVIS_URL)) {
       const error = (await res.json()).error
       assert.equal(error.code, 'risk_blocked')
       // #20 的教训：原文案写「通常是一次性 uskey 用完了，重试即可」，
-      // 而 uskey 每请求现签（src/marvis.mjs:104），不存在用完 —— 编出来的因果
+      // 而 uskey 每请求现签（绑定本次 bus_info），不存在用完 —— 编出来的因果
       // 让报障人一直重试。文案里不许再出现这句承诺。
       assert.ok(!/重试即可/.test(error.message), '不得承诺「重试即可」')
       assert.ok(!/uskey 用完/.test(error.message), '不得声称 uskey 用尽')
+      assert.ok(error.message.includes('qimei36'), '文案应提示核对本机 qimei36')
       // 观察到的槽位要带出来，用户才能自查是不是该槽位未授权
       assert.ok(error.message.includes('deepseek-v4-pro-external'), '文案应带出槽位名')
       // 设备 guid 这一项删了（L0NE-6 2026-12-02 复核）：acctOf() / requireComplete()

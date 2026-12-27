@@ -837,31 +837,25 @@ async function chat(acct, request, opts = {}) {
     })
   }
   if (RISK_BLOCK.test(text)) {
-    // ⚠️ issue #20：早前这里写「通常是一次性 uskey 用完了，重试即可」，这是**未经验证的
-    //    因果**。uskey 由 `marvisExt()` 每请求现签（src/marvis.mjs:104），根本不存在
-    //    「用完」；而报障人的现象是「登录后测试模型即 4100404」，重试不会变。把编出来的
-    //    成因写进用户可见文案，会让人一直重试下去 —— 换成只报观察到的事实，并把能自己
-    //    核对的两项一起带出来（槽位 / loginType）。
-    //
-    //    「guid 是否随请求带」这一项在 L0NE-6 复核（2026-12-02）后删掉：它在能走到这行
-    //    时永远不是「缺失」——`acctOf()` 对 openid/accessToken/guid 三样缺一返回
-    //    undefined（:327），`chat` 入口 `acctOf(credential) ?? parseCredentialRaw(credential)`
-    //    在缺 guid 时已抛错转 401（:2141-2153），到不了这条 4100404 分支。缺 guid 的
-    //    凭据根本发不出请求；写在文案里只会让报障人以为还有「设备 guid 缺失」这一种
-    //    可自查的情况。
+    // ⚠️ issue #20：4100404 的成因（2026-12-27 实测）是模型网关要求
+    //    `Ual-Access-MarvisExt.uskey` 由本次 `bus_info` + 真 `qimei36` 现签（504 字符），
+    //    并且要 PC Marvis agent 协议头（loginType 6、agent_chat、main、reqScene 0）。
+    //    本模块已按该协议构造；若仍命中，优先核对本机 `qimei36` 是否取到
+    //    （`MARVIS_QIMEI36` 或插件目录 `qimei36.txt` / `native/qimei36.txt`）。
+    //    文案只报观察到的事实，不编「uskey 用尽」「设备 guid 缺失」这类因果。
     const slot = parsed?.model ?? '(未指定)'
+    const qimei = marvisQimei36()
     return errorResponse(
       503,
       'risk_blocked',
       `上游风控拦截（4100404）：${text.slice(0, 200)}。`
-        + `服务端只回这条通用文案，没有给出具体成因，因此不能断定重试一定有效。`
-        + `已排除一项：不是 uskey 用尽（uskey 每次请求现签）。`
-        + `可自查：槽位 ${slot}、loginType ${acct.loginType ?? '1'}`
-        + `（缺 guid 的凭据过不了凭据校验，401 在这条之前）。`
-        + `该槽位自 2026-11-14 起就是本插件的默认上行槽位（所有用户同一个），`
-        + `单凭这条文案推不出是账号、设备还是槽位被拦；本机一次实测里换账号、换槽位、`
-        + `换请求头形态均无改善，所以别把重试当解法——继续拿真账号试只会消耗信任度，`
-        + `直接报故障等上游处理。`,
+        + `服务端只回这条通用文案，没有给出具体成因，重试不一定有效。`
+        + `已按官方 PC agent 协议发送（loginType 6、agent_chat、本地签 uskey）。`
+        + `可核对：槽位 ${slot}、本机 qimei36 `
+        + `${qimei ? '已取到' : '未取到（请设 MARVIS_QIMEI36 或在插件目录放 qimei36.txt）'}。`
+        + `该槽位自 2026-11-14 起就是本插件的默认上行槽位（所有用户同一个）；`
+        + `单凭这条文案推不出是账号、设备还是槽位被拦，别把重试当解法——`
+        + `继续拿真账号试只会消耗信任度，直接报故障等上游处理。`,
     )
   }
   // 3000101：上游随机瞬时参数抖动 —— 不是额度/限流问题，换号（或重发）可翻盘。
