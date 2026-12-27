@@ -441,8 +441,14 @@ Google 对这个自动化标记直接拒掉（`--disable-blink-features=Automati
 - **登录只有 QQ / 微信两条路**：都开隔离浏览器窗口，不用你的日常浏览器；
   **没有粘贴 token 的入口，也不读取或导入其它进程的登录态**。续期走
   `/marvis_client_login/marvis_refresh_token`（轮换，落槽才算活）。
-- **请求头里的 `Marvis-Scene` 固定为 `preload_summary`**：正常计费口径，不吃环境变量、
-  没有「免额度」旁路。
+- **请求头里的 `Marvis-Scene` 固定为 `agent_chat`、`Marvis-AgentTag` 固定为 `main`、
+  `Ual-Access-Login-Type` 固定为 `6`**（PC Marvis agent）：不吃环境变量、没有「免额度」旁路。
+- **模型网关要本地签名的 uskey + 本机真实 `qimei36`**（2026-12-18 起）：`Ual-Access-MarvisExt`
+  里的 `uskey` 必须由 `bus_info` + 36 位 hex `qimei36` 现签（504 字符，`src/marvis-uskkey.mjs`，
+  算法来自 MiraiHub，MIT），随机 376 字节票必回 `4100404`。`qimei36` 取法优先级：
+  环境变量 `MARVIS_QIMEI36` → 插件目录 `qimei36.txt` / `native/qimei36.txt` → 本机原生
+  Marvis 客户端 beacon 库（`%APPDATA%\Tencent\Marvis\db\*.db` 的 `"A153"` 字段）。
+  本机没有原生客户端且未配 `MARVIS_QIMEI36` 时会退回旧随机票（会 `4100404`），不阻塞登录/额度。
 - **`{"code":3000101,"msg":"invalid parameter"}` 是上游瞬时抖动**（0.13.14 起）：同一报文
   重放 11 个账号 11/11 全 200，所以按「可重试」返回 `503 upstream_transient_invalid_parameter`
   让宿主换号重发，不标成额度用尽；`4130001`（无效模型 id）仍一口咬死 `400`。

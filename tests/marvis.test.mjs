@@ -32,6 +32,8 @@ if (!existsSync(MARVIS_URL)) {
     marvisErrorBodyOf,
     marvisBusinessCode,
     marvisIsTransientInvalidParameter,
+    marvisQimei36,
+    marvisResetFingerprintCache,
   } = await import(MARVIS_URL.href)
 
   /** 竖线凭据一行（parseCredential 的推荐形态） */
@@ -526,15 +528,15 @@ if (!existsSync(MARVIS_URL)) {
     assert.match(marvisUalSignature('{}', ts, nonce), /^[0-9a-f]{32}$/)
   })
 
-  test('llmHeaders：Marvis-Scene 固定 preload_summary（环境变量不再生效）', () => {
-    assert.equal(marvisLlmHeaders(ACCT)['Marvis-Scene'], 'preload_summary', '默认按正常计费口径')
+  test('llmHeaders：Marvis-Scene 固定 agent_chat（环境变量不再生效）', () => {
+    assert.equal(marvisLlmHeaders(ACCT)['Marvis-Scene'], 'agent_chat')
     const saved = process.env.MARVIS_SCENE
     process.env.MARVIS_SCENE = 'memory'
     try {
       assert.equal(
         marvisLlmHeaders(ACCT)['Marvis-Scene'],
-        'preload_summary',
-        'MARVIS_SCENE 环境变量不得再切换 scene（免费旁路已删）',
+        'agent_chat',
+        'MARVIS_SCENE 环境变量不得再切换 scene',
       )
     } finally {
       if (saved === undefined) delete process.env.MARVIS_SCENE
@@ -549,16 +551,49 @@ if (!existsSync(MARVIS_URL)) {
     }
   })
 
-  test('llmHeaders：uskey 每请求现签；MarvisExt 有 guid、永不伪造 qimei36', () => {
-    const h1 = marvisLlmHeaders(ACCT)
-    const h2 = marvisLlmHeaders(ACCT)
-    const ext1 = JSON.parse(h1['Ual-Access-MarvisExt'])
-    const ext2 = JSON.parse(h2['Ual-Access-MarvisExt'])
-    assert.equal(ext1.guid, 'guid-test')
-    assert.ok(!('qimei36' in ext1), '伪造 qimei36 = 403 风控；取不到真值就整个字段不出现')
-    assert.ok(typeof ext1.uskey === 'string' && ext1.uskey.length > 0)
-    assert.notEqual(ext1.uskey, ext2.uskey, '同一 uskey 只给 2 次，第 3 次 403 —— 必须每请求现签')
-    assert.notEqual(ext1.nonce, ext2.nonce)
+  test('llmHeaders：loginType 恒 6；有 qimei36 时本地签出 504 字符 uskey 且每请求重签', () => {
+    const savedQimei = process.env.MARVIS_QIMEI36
+    process.env.MARVIS_QIMEI36 = 'a1b2c3d4e5f60718293a4b5c6d7e8f90ab12'
+    try {
+      const h1 = marvisLlmHeaders(ACCT, { model: 'deepseek-v4-pro-external' })
+      const h2 = marvisLlmHeaders(ACCT, { model: 'deepseek-v4-pro-external' })
+      assert.equal(h1['Ual-Access-Login-Type'], '6', '模型网关只认 PC Marvis agent 的 6（1/2 会 4100404）')
+      assert.equal(h1['Marvis-AgentTag'], 'main')
+      assert.equal(h1['Marvis-Scene'], 'agent_chat')
+      assert.match(h1['Marvis-Conversation-ID'], /^conv_[0-9a-f]{32}$/)
+      assert.match(h1['Marvis-Response-ID'], /^resp_[0-9a-f]{32}$/)
+      assert.equal(h1['Ual-Access-Requestid'], h1['Marvis-Response-ID'])
+      const ext1 = JSON.parse(h1['Ual-Access-MarvisExt'])
+      const ext2 = JSON.parse(h2['Ual-Access-MarvisExt'])
+      assert.equal(ext1.guid, 'guid-test')
+      assert.equal(ext1.qimei36, 'a1b2c3d4e5f60718293a4b5c6d7e8f90ab12')
+      assert.equal(ext1.uskey.length, 504, '本地签 uskey 固定 504 字符')
+      assert.equal(ext1.reqScene, 0)
+      assert.deepEqual(
+        Object.keys(ext1),
+        [
+          'qimei36',
+          'osVersion',
+          'guid',
+          'uskey',
+          'nonce',
+          'reqScene',
+          'taskType',
+          'clientVersion',
+          'clientPlatform',
+          'clientPlatformVersion',
+          'isIoa',
+        ],
+        '字段顺序必须与官方 ext 一致',
+      )
+      assert.notEqual(ext1.uskey, ext2.uskey, '每次请求必须重签（票绑定本次 busInfo）')
+      assert.notEqual(ext1.nonce, ext2.nonce)
+      assert.equal(marvisQimei36(), 'a1b2c3d4e5f60718293a4b5c6d7e8f90ab12')
+    } finally {
+      if (savedQimei === undefined) delete process.env.MARVIS_QIMEI36
+      else process.env.MARVIS_QIMEI36 = savedQimei
+      marvisResetFingerprintCache()
+    }
   })
 
   // ── 5. 渠道对象形状（aggregate 的懒加载与卡片依赖）─────────────────────────

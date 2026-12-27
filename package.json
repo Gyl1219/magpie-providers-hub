@@ -77,6 +77,7 @@
     "src/codely.mjs",
     "tests/codely.test.mjs",
     "src/marvis.mjs",
+    "src/marvis-uskkey.mjs",
     "tests/marvis.test.mjs",
     "src/today-shared.mjs",
     "src/today.mjs",
