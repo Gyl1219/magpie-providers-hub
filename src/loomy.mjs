@@ -61,19 +61,19 @@ const AUTH_ERROR_CODE = '100002'
 const UPSTREAM_FAULT_TEXT = /(?:该)?模型服务(?:暂时|临时)?不可用|服务(?:暂时|临时)不可用|temporarily\s+unavailable|service\s+unavailable|bad\s+gateway|gateway\s+time(?:d)?-?out|upstream\s+(?:error|timeout|unavailable|failure)/i
 
 /**
- * 上游故障对 magpie 的出口状态：**400**。
+ * 上游故障对 magpie 的出口状态：**照真实语义给 5xx**（拿不到具体码时用 503）。
  *
- * 为什么不是 502/503（依据仓库内实证，不是照抄 DSH 结论）：
- *   - `magicrew.mjs:343-347`：magpie 的 retryable() 在 400 分支只查 quotaWords
- *     （quota|余额|额度|欠费）；**其余 400 → 整轮直接失败、账号不 rest、
- *     同 provider 其它账号一个都不问**。
- *   - `marvis.mjs:426`：503 是「可重试」——会换号重打。而 loomy 的 5xx 是
- *     网关级故障，同渠道所有账号打的是同一个网关，换号纯属白打（DSH 真机
- *     实测每轮 6 次请求全废）。
- *   ⇒ 400 = 一次即止，与本渠道「上游故障不参与换号」的语义完全一致。
- *     代价是状态码字面语义偏弱，故 message 里原样带上真实 HTTP 状态。
+ * issue #39 实测（0.13.30 回归）：以前这里压成 400，本意是「网关级故障不换号」。
+ * 但 magpie 的 `retryable()`（internal/gateway/fallback.go:1757）里 400 只有
+ * 正文命中 quotaWords/unservedWords/shapeWords 等词才可重试；**其余 400 一律
+ * 判 `other` ⇒ 整个请求就地结束、组内后面的候选一个都不问**。于是 loomy 一天
+ * 85 次 429 打满全部变成 `tries=1 fail:"other"`，同组另外 12 个候选一次没被问过。
+ *
+ * 5xx 在 `retryable()` 里恒为可重试 ⇒ 交给组内下一个候选；这才是「本渠道此刻
+ * 答不了」的正确表达（「同渠道账号共网关、换号无益」只否定 provider 内换号，
+ * 不该连跨 provider 的组转移一起挡掉）。
  */
-const UPSTREAM_FAULT_STATUS = 400
+const GATEWAY_FAULT_FALLBACK_STATUS = 503
 
 /** 上游故障判定：HTTP 5xx 或正文命中「服务暂时不可用」类文案。 */
 function isUpstreamFault(status, text) {
@@ -81,18 +81,19 @@ function isUpstreamFault(status, text) {
   return UPSTREAM_FAULT_TEXT.test(String(text ?? ''))
 }
 
-/** 上游故障响应：类型独立（upstream_error），文案讲清「为什么这次不换号」。 */
+/** 上游故障响应：类型独立（upstream_error），状态码保留真实 5xx 让 magpie 换候选。 */
 function upstreamFaultResponse(status, message) {
+  const code = Number.isFinite(status) && status >= 500 ? status : GATEWAY_FAULT_FALLBACK_STATUS
   return Response.json(
     {
       error: {
         type: 'upstream_error',
         code: 'upstream_unavailable',
         message: `Loomy 上游网关故障（HTTP ${status}）：${message}`
-          + '——这是网关级故障，同渠道所有账号共用同一网关，换号无用，本轮不再重试。',
+          + '——这是网关级故障，与账号无关；本轮交给组内下一个候选，稍后重发即可。',
       },
     },
-    { status: UPSTREAM_FAULT_STATUS },
+    { status: code },
   )
 }
 const REQUEST_TIMEOUT_MS = 60_000
@@ -717,10 +718,12 @@ function recordModelEfforts(modelId, efforts) {
 //     iflytek-spark-loomy-2），既没有 Retry-After 也没有任何 x-ratelimit 头；
 //   - 连打 45 次：11 次 200、34 次 429，两种结果交替出现，没有固定周期；
 //   - 最坏一轮连吃 11 次 429，第 12 次（起算 37.2s）拿到 200 并正常回包。
-// ⇒ 是上游按账号/短时并发的闸门，退避重试能拿到正常回复。把 429 原样透给
-//   magpie 才是坏结果：它被归进额度/限流分支后账号会被 rest，界面全红、之后
-//   几十分钟一次都不再试这个号，而实际积分一分没少。
-const RATE_LIMIT_BUDGET_MS = 45_000
+// ⇒ 是上游按账号/短时并发的闸门，退避重试能拿到正常回复。
+//
+// 预算取 20s（issue #39）：45s 的纯等不值 —— 打满后本轮交给组内下一个候选
+// 只要秒级就能拿到回答，而实测最坏一轮 37.2s 才转好，等满 45s 只是把整轮往后拖。
+// 20s 内能翻盘就翻盘，翻不了就交给下一个候选（见 rateLimitedResponse 的 429 出口）。
+const RATE_LIMIT_BUDGET_MS = 20_000
 const RATE_LIMIT_BASE_DELAY_MS = 800
 const RATE_LIMIT_MAX_DELAY_MS = 4_000
 
@@ -744,28 +747,31 @@ function sleepUnlessAborted(ms, signal) {
 }
 
 /**
- * 预算用尽仍被限流时的出口：**400 + upstream_error**。
+ * 预算用尽仍被限流时的出口：**429 + upstream_error**（issue #39）。
  *
- * ⚠️ 这个响应体是有意为之的「一个敏感词都不留」，改之前先看这里：
- * magpie 的 400 分支判定是 `retryable()` 里的 `quotaWords.Match(wordsOf(body))`
- * （provider/key_lacks_model.go 的 `QuotaWords`），命中就按额度类处理 ——
- * **账号被 rest**。而 QuotaWords 收的正是「表现得像限流」的词：
- * quota / insufficient / balance / credit / billing / exceeded / **rate.?limit**
- * / usage.?limit / too many requests / overloaded / 额度 / 欠费 / 限流 / 频率 /
- * 频繁 / 速率 / 用量 / 上限，以及 AStudio 的「积分…不足」。
+ * 为什么是 429 而不是原来的 400：
+ *   - magpie `retryable()`（internal/gateway/fallback.go:1766）里 429 恒为可重试
+ *     ⇒ 组内下一个候选会被问到；400 非额度文案则整轮就地失败（实测 85 次全部
+ *     `tries=1 fail:"other"`，后面的候选一次没被问）。
+ *   - 429 走 `failure()` 的 429 分支 → `failRate`，rest 是分钟级（rateRest 起算
+ *     1 分钟、最长 30 分钟），冷却后亲和会把 loomy 排回来，不会像 out-of-quota
+ *     那样被摁 15 分钟以上。
  *
- * 所以：code 不能带 rate_limit，message 不能出现「限流」「额度」「上限」，
- * 也不能把上游 429 原文（里面是 `"type":"rate_limit_error"`）整段拼进来 ——
- * `said` 只用它的**文案**，而 429 的文案「模型服务当前繁忙，请稍候」本身干净
- * （只含「繁忙」），QuotaWords 不收它。HTTP 状态数字 429 不算文字，可以留。
- *
- * `said` 仍是从上游 `error.message` 来的，防它哪天改文案带上 quota / limit /
- * 「限流」之类的词：进 message 之前先过 SAFE_WORDS，命中就丢掉、用默认文案。
- *
- * 出口语义与同文件上游故障一致：400 非额度文案 ⇒ 整轮结束、账号不 rest、
- * 不换号（同渠道账号共用同一网关，换号白打）。
+ * ⚠️ 但 429 的正文仍必须「一个额度词都不留」，否则 magpie `failure()` 会把
+ * `status < 500 && usedUpWords.Match(body)` 读成 failQuota（15 分钟起、最长 8 天），
+ * 或把 `status == 429 && plannedWords` 读成套餐用尽。这些词包括：
+ * quota / usage.?limit / 额度 / 用量 / 套餐 / 上限 / rate.?limit / exceeded /
+ * 积分…不足 / 余额 / 欠费 / 限流 / 频率 / 频繁 / 速率。所以：
+ *   - JSON 里 `type`/`code` 都写 upstream_busy，**不能出现 rate_limit**；
+ *   - message 不写「限流/额度/上限/用量」，也不把上游 429 原文（含
+ *     `"type":"rate_limit_error"`）整段拼进来；
+ *   - `said` 只取上游 `error.message` 的**文案**，再过一遍 SAFE_WORDS，命中就丢。
+ * 数字 429 不算文字，可以留。
  */
 const SAFE_WORDS = /quota|insufficient|balance|credit|billing|rate.?limit|too many requests|overloaded|exceeded|余额|额度|欠费|限流|频率|频繁|速率|套餐|用量|上限/i
+
+/** 429 打满的出口状态：可重试 ⇒ magpie 换到组内下一个候选，rest 仅分钟级。 */
+const RATE_LIMIT_STATUS = 429
 
 function rateLimitedResponse(attempts, text) {
   let said = ''
@@ -780,12 +786,11 @@ function rateLimitedResponse(attempts, text) {
         code: 'upstream_busy',
         // attempts 是真实请求数（含最后一次 429），不是「重试次数」
         message: `Loomy 上游持续返回 HTTP 429：已连续 ${attempts} 次收到 HTTP 429`
-          + `（${said || '模型服务当前繁忙，请稍候'}）。这是讯飞网关的短时并发闸口 —— `
-          + '同一时刻 /models 与 /points/records 正常、积分未扣，账号并未耗尽任何东西；'
-          + '同渠道账号共用同一网关，换号无益，故本次不再重试，稍后重发即可。',
+          + `（${said || '模型服务当前繁忙，请稍候'}）。这是讯飞网关的短时并发闸口，`
+          + '账号本身没有消耗；本轮交给组内下一个候选，稍后重发即可。',
       },
     },
-    { status: UPSTREAM_FAULT_STATUS },
+    { status: RATE_LIMIT_STATUS },
   )
 }
 
@@ -917,7 +922,11 @@ async function chat(credential, { body: openaiBody, signal, renew }) {
   }
   // 标准 OpenAI SSE（data: 帧 + 空 data: 终止，无加密无信封）；
   // 唯一改动是把末帧 usage 里的 points_consumed 映射成 magpie 认的 credit。
-  return streamWithPoints(response)
+  // 先过首字超时：上游迟迟不出第一个字节时给 504 让 magpie 换候选，而不是挂到
+  // 客户端 10 分钟取消。
+  const firstToken = await withFirstTokenTimeout(response)
+  if (firstToken.timeout !== undefined) return firstToken.timeout
+  return streamWithPoints(firstToken.response)
 }
 
 // ── 逐请求积分：points_consumed → usage.credit ─────────────────────────
@@ -946,6 +955,91 @@ function nextSseDelimiter(buffer) {
   if (lf === -1 && crlf === -1) return null
   if (crlf !== -1 && (lf === -1 || crlf < lf)) return { index: crlf, length: 4 }
   return { index: lf, length: 2 }
+}
+
+// ── 首字超时（issue #39 建议 4）────────────────────────────────────────
+//
+// chat 路径此前只有调用方的 signal 兜底：上游迟迟不吐第一个字节时，只能挂到
+// 客户端 10 分钟取消。这里只在**第一个 chunk** 上等 FIRST_TOKEN_TIMEOUT_MS；
+// 拿到首字之后不再设任何超时（AGENTS.md：长对话不能被硬超时掐断）。
+// 超时返回 504（magpie retryable 里 5xx 恒可重试）⇒ 交给组内下一个候选。
+const FIRST_TOKEN_TIMEOUT_MS = 90_000
+const FIRST_TOKEN_TIMED_OUT = Symbol('loomy-first-token-timeout')
+
+/**
+ * 等上游第一个字节；超时返回 `{ timeout: Response(504) }`，
+ * 否则返回 `{ response }`（包了一层流，行为与原始响应一致）。
+ */
+export async function withFirstTokenTimeout(response, ms = FIRST_TOKEN_TIMEOUT_MS) {
+  if (response.body === null) return { response }
+  const reader = response.body.getReader()
+  let timer
+  const timedOut = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(FIRST_TOKEN_TIMED_OUT), ms)
+  })
+  let first
+  try {
+    first = await Promise.race([reader.read(), timedOut])
+  } finally {
+    clearTimeout(timer)
+  }
+  if (first === FIRST_TOKEN_TIMED_OUT) {
+    try {
+      await reader.cancel()
+    } catch {
+      // 忽略
+    }
+    return {
+      timeout: Response.json(
+        {
+          error: {
+            type: 'upstream_error',
+            code: 'first_token_timeout',
+            message: `Loomy 上游 ${Math.round(ms / 1000)} 秒内没有发出第一个字节，已中止；`
+              + '本轮交给组内下一个候选，稍后重发即可。',
+          },
+        },
+        { status: 504 },
+      ),
+    }
+  }
+  const stream = new ReadableStream({
+    async start(controller) {
+      try {
+        if (first.done) {
+          controller.close()
+          return
+        }
+        controller.enqueue(first.value)
+        for (;;) {
+          const next = await reader.read()
+          if (next.done) break
+          controller.enqueue(next.value)
+        }
+        controller.close()
+      } catch (error) {
+        try {
+          controller.error(error)
+        } catch {
+          // 消费者已取消
+        }
+      }
+    },
+    cancel(reason) {
+      try {
+        return reader.cancel(reason)
+      } catch {
+        return undefined
+      }
+    },
+  })
+  return {
+    response: new Response(stream, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    }),
+  }
 }
 
 /**
