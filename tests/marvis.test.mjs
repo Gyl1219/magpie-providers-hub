@@ -13,6 +13,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const MARVIS_URL = new URL('../src/marvis.mjs', import.meta.url)
 
@@ -595,6 +597,48 @@ if (!existsSync(MARVIS_URL)) {
       else process.env.MARVIS_QIMEI36 = savedQimei
       marvisResetFingerprintCache()
     }
+  })
+
+  test('llmHeaders：无 qimei36 时退回 376 字节随机票，ext 不含 qimei36、不抛错', () => {
+    const savedQimei = process.env.MARVIS_QIMEI36
+    const savedAppData = process.env.APPDATA
+    delete process.env.MARVIS_QIMEI36
+    // 指向不存在的目录 = 本机没有原生 Marvis 客户端数据（真机 APPDATA 下确实有 db，必须隔离）
+    process.env.APPDATA = join(tmpdir(), `marvis-no-appdata-${process.pid}`)
+    marvisResetFingerprintCache()
+    try {
+      assert.equal(marvisQimei36(), '', '取不到真值就返回空串，不许凭空造')
+      const h1 = marvisLlmHeaders(ACCT)
+      const h2 = marvisLlmHeaders(ACCT)
+      assert.equal(h1['Ual-Access-Login-Type'], '6', '协议头不因缺 qimei36 而改变')
+      const ext1 = JSON.parse(h1['Ual-Access-MarvisExt'])
+      const ext2 = JSON.parse(h2['Ual-Access-MarvisExt'])
+      assert.ok(!('qimei36' in ext1), '取不到真值就整个字段不出现（伪造 qimei36 = 403 风控）')
+      assert.equal(Buffer.from(ext1.uskey, 'base64').length, 376, '兜底是旧的 376 字节随机票')
+      assert.notEqual(ext1.uskey, ext2.uskey, '兜底票也必须每次重签')
+    } finally {
+      if (savedQimei === undefined) delete process.env.MARVIS_QIMEI36
+      else process.env.MARVIS_QIMEI36 = savedQimei
+      if (savedAppData === undefined) delete process.env.APPDATA
+      else process.env.APPDATA = savedAppData
+      marvisResetFingerprintCache()
+    }
+  })
+
+  test('uskey 本地签名：固定输入 → 固定 504 字符向量（改坏 TLV 偏移 / TEA / AES 即红）', async () => {
+    // 向量 = selftest() 固定输入的输出。2027-01-02 已与 MiraiHub 的 Python 参考实现
+    // uskey_local.py 的 mint_uskey() 在同一组输入（dev18/rnd8/blob/nowMs/anchorSec，head8=rnd8）下
+    // 逐字节对拍：两侧同为 504 字符、sha256 相同。所以这既是回归锁，也是与上游的对拍。
+    const { selftest } = await import(new URL('../src/marvis-uskkey.mjs', import.meta.url).href)
+    const vec = selftest()
+    assert.equal(vec.length, 504)
+    assert.match(vec, /^[A-Za-z0-9+/]+==$/, '自定义字母表 64 字符 + 2 个 = 补齐')
+    assert.equal(
+      createHash('sha256').update(vec, 'utf8').digest('hex'),
+      '4e5ebeef6e609065ed780585b9d6718f0d79b38e10310740608d30635c675eee',
+      '固定输入下 uskey 必须逐字符不变（长度仍 504 但 TLV/TEA/AES 改了会在这里红）',
+    )
+    assert.equal(selftest(), vec, '同输入两次调用必须完全一致')
   })
 
   // ── 5. 渠道对象形状（aggregate 的懒加载与卡片依赖）─────────────────────────

@@ -94,6 +94,7 @@
     "src/coze/usage.mjs",
     "tests/coze.test.mjs",
     "LICENSES/magpie-coze-home-MIT.txt",
+    "LICENSES/marvis-uskkey-MIT.txt",
     "LICENSES/opencode-qiniu-auth-MIT.txt"
   ],
   "keywords": [

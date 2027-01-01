@@ -98,8 +98,12 @@ TRAE、Cline、Raccoon、MiniMax Code、ZCode、Gemini 等）本插件**不重�
 ### 腾讯 Marvis 渠道（`hub-marvis`）— uskey 本地签名
 
 - **来源**：`src/marvis-uskkey.mjs` 的 uskey 本地签名算法来自 MiraiHub（MIT，
-  Copyright (c) 2026 HanHan666666），经 `facron2004/magpie-marvis-fix`（MIT）
-  的 `src/marvis/local-uskey.mjs` 移植。
+  Copyright (c) 2026 HanHan666666、Copyright (c) 2026 Chris）的
+  `admin/platform/marvis/core/uskey_local.py`，经 `facron2004/magpie-marvis-fix`（MIT）
+  的 `src/marvis/local-uskey.mjs` 移植（该文件与本仓库副本 SHA-256 相同，逐字节同源；
+  上游另注明 JS 版参考了 `try2223/magpie-marvis-2api`（MIT））。许可原文随包发布：
+  [LICENSES/marvis-uskkey-MIT.txt](./LICENSES/marvis-uskkey-MIT.txt)（照录
+  [xiaofan6ya/MiraiHub](https://github.com/xiaofan6ya/MiraiHub) 的 LICENSE）。
 - **范围**：只包含纯 JS 的本地签票实现（TEA + AES-128-CBC），不含任何客户端二进制或凭据。
 - **商标**：Marvis / 腾讯及其模型名归腾讯及其各自权利人所有。本插件只让用户用
   **自己的账号**访问腾讯已开通的服务。

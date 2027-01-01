@@ -446,9 +446,10 @@ Google 对这个自动化标记直接拒掉（`--disable-blink-features=Automati
 - **模型网关要本地签名的 uskey + 本机真实 `qimei36`**（2026-12-18 起）：`Ual-Access-MarvisExt`
   里的 `uskey` 必须由 `bus_info` + 36 位 hex `qimei36` 现签（504 字符，`src/marvis-uskkey.mjs`，
   算法来自 MiraiHub，MIT），随机 376 字节票必回 `4100404`。`qimei36` 取法优先级：
-  环境变量 `MARVIS_QIMEI36` → 插件目录 `qimei36.txt` / `native/qimei36.txt` → 本机原生
-  Marvis 客户端 beacon 库（`%APPDATA%\Tencent\Marvis\db\*.db` 的 `"A153"` 字段）。
+  环境变量 `MARVIS_QIMEI36` → 插件目录及其 `native/` 下的 `qimei36.txt` / `qimei.txt` →
+  本机原生 Marvis 客户端 beacon 库（`%APPDATA%\Tencent\Marvis\db\*.db` 的 `"A153"` 字段）。
   本机没有原生客户端且未配 `MARVIS_QIMEI36` 时会退回旧随机票（会 `4100404`），不阻塞登录/额度。
+  文件探测结果在进程内只缓存一次：插件已在跑、之后才装原生客户端时需重启插件（设环境变量不受此限）。
 - **`{"code":3000101,"msg":"invalid parameter"}` 是上游瞬时抖动**（0.13.14 起）：同一报文
   重放 11 个账号 11/11 全 200，所以按「可重试」返回 `503 upstream_transient_invalid_parameter`
   让宿主换号重发，不标成额度用尽；`4130001`（无效模型 id）仍一口咬死 `400`。
