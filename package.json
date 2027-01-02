@@ -77,6 +77,7 @@
     "src/codely.mjs",
     "tests/codely.test.mjs",
     "src/marvis.mjs",
+    "src/marvis-uskkey.mjs",
     "tests/marvis.test.mjs",
     "src/today-shared.mjs",
     "src/today.mjs",
@@ -93,6 +94,7 @@
     "src/coze/usage.mjs",
     "tests/coze.test.mjs",
     "LICENSES/magpie-coze-home-MIT.txt",
+    "LICENSES/marvis-uskkey-MIT.txt",
     "LICENSES/opencode-qiniu-auth-MIT.txt"
   ],
   "keywords": [

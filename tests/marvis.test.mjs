@@ -13,6 +13,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const MARVIS_URL = new URL('../src/marvis.mjs', import.meta.url)
 
@@ -32,6 +34,8 @@ if (!existsSync(MARVIS_URL)) {
     marvisErrorBodyOf,
     marvisBusinessCode,
     marvisIsTransientInvalidParameter,
+    marvisQimei36,
+    marvisResetFingerprintCache,
   } = await import(MARVIS_URL.href)
 
   /** 竖线凭据一行（parseCredential 的推荐形态） */
@@ -307,14 +311,46 @@ if (!existsSync(MARVIS_URL)) {
       const error = (await res.json()).error
       assert.equal(error.code, 'risk_blocked')
       // #20 的教训：原文案写「通常是一次性 uskey 用完了，重试即可」，
-      // 而 uskey 每请求现签（src/marvis.mjs:104），不存在用完 —— 编出来的因果
+      // 而 uskey 每请求现签（绑定本次 bus_info），不存在用完 —— 编出来的因果
       // 让报障人一直重试。文案里不许再出现这句承诺。
       assert.ok(!/重试即可/.test(error.message), '不得承诺「重试即可」')
       assert.ok(!/uskey 用完/.test(error.message), '不得声称 uskey 用尽')
+      assert.ok(error.message.includes('qimei36'), '文案应提示核对本机 qimei36')
       // 观察到的槽位要带出来，用户才能自查是不是该槽位未授权
       assert.ok(error.message.includes('deepseek-v4-pro-external'), '文案应带出槽位名')
-      assert.ok(/guid 已随请求带/.test(error.message), '文案应带出 guid 状态')
+      // 设备 guid 这一项删了（L0NE-6 2026-12-02 复核）：acctOf() / requireComplete()
+      // 都要求 guid 非空，能走到这行时 guid 必然「已随请求带」，写着只会让人以为还能
+      // 自查出「缺失」。要断言的是：这行不再把 guid 当可自查项。
+      assert.ok(!/guid 已随请求带/.test(error.message), '文案不应再输出「guid 已随请求带」这一自查项')
+      assert.ok(!/设备 guid/.test(error.message), '文案不应再列设备 guid 为可自查项')
     })
+  })
+
+  test('错误分流：无 qimei36 时 4100404 文案如实说「退回旧随机票」，不说本地现签', async () => {
+    const savedQimei = process.env.MARVIS_QIMEI36
+    const savedAppData = process.env.APPDATA
+    delete process.env.MARVIS_QIMEI36
+    process.env.APPDATA = join(tmpdir(), `marvis-no-appdata-${process.pid}`)
+    marvisResetFingerprintCache()
+    try {
+      const { impl } = recorder(() => json({ code: 4100404, msg: '风控拦截' }, 403))
+      await withMockFetch(impl, async () => {
+        const res = await marvisChannel.chat(ACCT, { body: { model: 'deepseek-v4-pro-external', messages: [] } })
+        assert.equal(res.status, 503)
+        const error = (await res.json()).error
+        assert.equal(error.code, 'risk_blocked')
+        // 没 qimei36 时 marvisExt 发的是 376 字节随机票 —— 文案不能还说 uskey 是本地现签的
+        assert.ok(/旧随机票/.test(error.message), '缺 qimei36 时文案要说清 uskey 只能退回旧随机票')
+        assert.ok(!/本地现签/.test(error.message), '缺 qimei36 时不得声称 uskey 本地现签')
+        assert.ok(/qimei36 未取到/.test(error.message), '缺 qimei36 时文案要如实说未取到')
+      })
+    } finally {
+      if (savedQimei === undefined) delete process.env.MARVIS_QIMEI36
+      else process.env.MARVIS_QIMEI36 = savedQimei
+      if (savedAppData === undefined) delete process.env.APPDATA
+      else process.env.APPDATA = savedAppData
+      marvisResetFingerprintCache()
+    }
   })
 
   test('guid 缺失不白打上游：直接 401 摘号重登，而不是 503 风控', async () => {
@@ -522,15 +558,15 @@ if (!existsSync(MARVIS_URL)) {
     assert.match(marvisUalSignature('{}', ts, nonce), /^[0-9a-f]{32}$/)
   })
 
-  test('llmHeaders：Marvis-Scene 固定 preload_summary（环境变量不再生效）', () => {
-    assert.equal(marvisLlmHeaders(ACCT)['Marvis-Scene'], 'preload_summary', '默认按正常计费口径')
+  test('llmHeaders：Marvis-Scene 固定 agent_chat（环境变量不再生效）', () => {
+    assert.equal(marvisLlmHeaders(ACCT)['Marvis-Scene'], 'agent_chat')
     const saved = process.env.MARVIS_SCENE
     process.env.MARVIS_SCENE = 'memory'
     try {
       assert.equal(
         marvisLlmHeaders(ACCT)['Marvis-Scene'],
-        'preload_summary',
-        'MARVIS_SCENE 环境变量不得再切换 scene（免费旁路已删）',
+        'agent_chat',
+        'MARVIS_SCENE 环境变量不得再切换 scene',
       )
     } finally {
       if (saved === undefined) delete process.env.MARVIS_SCENE
@@ -545,16 +581,91 @@ if (!existsSync(MARVIS_URL)) {
     }
   })
 
-  test('llmHeaders：uskey 每请求现签；MarvisExt 有 guid、永不伪造 qimei36', () => {
-    const h1 = marvisLlmHeaders(ACCT)
-    const h2 = marvisLlmHeaders(ACCT)
-    const ext1 = JSON.parse(h1['Ual-Access-MarvisExt'])
-    const ext2 = JSON.parse(h2['Ual-Access-MarvisExt'])
-    assert.equal(ext1.guid, 'guid-test')
-    assert.ok(!('qimei36' in ext1), '伪造 qimei36 = 403 风控；取不到真值就整个字段不出现')
-    assert.ok(typeof ext1.uskey === 'string' && ext1.uskey.length > 0)
-    assert.notEqual(ext1.uskey, ext2.uskey, '同一 uskey 只给 2 次，第 3 次 403 —— 必须每请求现签')
-    assert.notEqual(ext1.nonce, ext2.nonce)
+  test('llmHeaders：loginType 恒 6；有 qimei36 时本地签出 504 字符 uskey 且每请求重签', () => {
+    const savedQimei = process.env.MARVIS_QIMEI36
+    process.env.MARVIS_QIMEI36 = 'a1b2c3d4e5f60718293a4b5c6d7e8f90ab12'
+    try {
+      const h1 = marvisLlmHeaders(ACCT, { model: 'deepseek-v4-pro-external' })
+      const h2 = marvisLlmHeaders(ACCT, { model: 'deepseek-v4-pro-external' })
+      assert.equal(h1['Ual-Access-Login-Type'], '6', '模型网关只认 PC Marvis agent 的 6（1/2 会 4100404）')
+      assert.equal(h1['Marvis-AgentTag'], 'main')
+      assert.equal(h1['Marvis-Scene'], 'agent_chat')
+      assert.match(h1['Marvis-Conversation-ID'], /^conv_[0-9a-f]{32}$/)
+      assert.match(h1['Marvis-Response-ID'], /^resp_[0-9a-f]{32}$/)
+      assert.equal(h1['Ual-Access-Requestid'], h1['Marvis-Response-ID'])
+      const ext1 = JSON.parse(h1['Ual-Access-MarvisExt'])
+      const ext2 = JSON.parse(h2['Ual-Access-MarvisExt'])
+      assert.equal(ext1.guid, 'guid-test')
+      assert.equal(ext1.qimei36, 'a1b2c3d4e5f60718293a4b5c6d7e8f90ab12')
+      assert.equal(ext1.uskey.length, 504, '本地签 uskey 固定 504 字符')
+      assert.equal(ext1.reqScene, 0)
+      assert.deepEqual(
+        Object.keys(ext1),
+        [
+          'qimei36',
+          'osVersion',
+          'guid',
+          'uskey',
+          'nonce',
+          'reqScene',
+          'taskType',
+          'clientVersion',
+          'clientPlatform',
+          'clientPlatformVersion',
+          'isIoa',
+        ],
+        '字段顺序必须与官方 ext 一致',
+      )
+      assert.notEqual(ext1.uskey, ext2.uskey, '每次请求必须重签（票绑定本次 busInfo）')
+      assert.notEqual(ext1.nonce, ext2.nonce)
+      assert.equal(marvisQimei36(), 'a1b2c3d4e5f60718293a4b5c6d7e8f90ab12')
+    } finally {
+      if (savedQimei === undefined) delete process.env.MARVIS_QIMEI36
+      else process.env.MARVIS_QIMEI36 = savedQimei
+      marvisResetFingerprintCache()
+    }
+  })
+
+  test('llmHeaders：无 qimei36 时退回 376 字节随机票，ext 不含 qimei36、不抛错', () => {
+    const savedQimei = process.env.MARVIS_QIMEI36
+    const savedAppData = process.env.APPDATA
+    delete process.env.MARVIS_QIMEI36
+    // 指向不存在的目录 = 本机没有原生 Marvis 客户端数据（真机 APPDATA 下确实有 db，必须隔离）
+    process.env.APPDATA = join(tmpdir(), `marvis-no-appdata-${process.pid}`)
+    marvisResetFingerprintCache()
+    try {
+      assert.equal(marvisQimei36(), '', '取不到真值就返回空串，不许凭空造')
+      const h1 = marvisLlmHeaders(ACCT)
+      const h2 = marvisLlmHeaders(ACCT)
+      assert.equal(h1['Ual-Access-Login-Type'], '6', '协议头不因缺 qimei36 而改变')
+      const ext1 = JSON.parse(h1['Ual-Access-MarvisExt'])
+      const ext2 = JSON.parse(h2['Ual-Access-MarvisExt'])
+      assert.ok(!('qimei36' in ext1), '取不到真值就整个字段不出现（伪造 qimei36 = 403 风控）')
+      assert.equal(Buffer.from(ext1.uskey, 'base64').length, 376, '兜底是旧的 376 字节随机票')
+      assert.notEqual(ext1.uskey, ext2.uskey, '兜底票也必须每次重签')
+    } finally {
+      if (savedQimei === undefined) delete process.env.MARVIS_QIMEI36
+      else process.env.MARVIS_QIMEI36 = savedQimei
+      if (savedAppData === undefined) delete process.env.APPDATA
+      else process.env.APPDATA = savedAppData
+      marvisResetFingerprintCache()
+    }
+  })
+
+  test('uskey 本地签名：固定输入 → 固定 504 字符向量（改坏 TLV 偏移 / TEA / AES 即红）', async () => {
+    // 向量 = selftest() 固定输入的输出。2027-01-02 已与 MiraiHub 的 Python 参考实现
+    // uskey_local.py 的 mint_uskey() 在同一组输入（dev18/rnd8/blob/nowMs/anchorSec，head8=rnd8）下
+    // 逐字节对拍：两侧同为 504 字符、sha256 相同。所以这既是回归锁，也是与上游的对拍。
+    const { selftest } = await import(new URL('../src/marvis-uskkey.mjs', import.meta.url).href)
+    const vec = selftest()
+    assert.equal(vec.length, 504)
+    assert.match(vec, /^[A-Za-z0-9+/]+==$/, '自定义字母表 64 字符 + 2 个 = 补齐')
+    assert.equal(
+      createHash('sha256').update(vec, 'utf8').digest('hex'),
+      '4e5ebeef6e609065ed780585b9d6718f0d79b38e10310740608d30635c675eee',
+      '固定输入下 uskey 必须逐字符不变（长度仍 504 但 TLV/TEA/AES 改了会在这里红）',
+    )
+    assert.equal(selftest(), vec, '同输入两次调用必须完全一致')
   })
 
   // ── 5. 渠道对象形状（aggregate 的懒加载与卡片依赖）─────────────────────────

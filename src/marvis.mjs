@@ -21,10 +21,13 @@
 
 import { createHash, randomUUID, randomBytes } from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createServer } from 'node:net'
+import { fileURLToPath } from 'node:url'
+
+import { mintUskey } from './marvis-uskkey.mjs'
 
 /** 卡片上的供应商名：必须 `<中文> <English>` */
 // 名称沿用移植来源 deepseek-harness-codearts 的 marvis-product.ts（「腾讯 Marvis」）。
@@ -52,58 +55,152 @@ const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ' +
   'Marvis/1.60.3300.408 Chrome/152.0.7977.130 Electron/44.7.0 Safari/537.36'
 
-const CLIENT_VERSION = '1.60.3300.765'
+const AGENT_CLIENT_VERSION = '1.60.3800.870'
+const CLIENT_PLATFORM_VERSION = '1.60.3800.92'
+const AGENT_TAG = 'main'
 
-/** uskey 总长（字节）—— Marvis 设备指纹的长度，实测 376 */
+/** uskey 总长（字节）—— 无 qimei36 时旧随机兜底的长度；有 qimei36 时签出的本地票是 504 字符 */
 const USKEY_BYTES = 376
 
-/** `Marvis-Scene`：固定 `preload_summary`，走正常计费口径（不提供免费旁路）。 */
-const SCENE = 'preload_summary'
+/** `Marvis-Scene`：必须是官方 agent 的 `agent_chat`（2026-12-18 实测，其它场景会被 4100404）。 */
+const SCENE = 'agent_chat'
 
-// ── 设备指纹 ───────────────────────────────────────────────────────────────
+/** 2026-12-17 起模型网关要求 `Ual-Access-Login-Type` 恒为 PC Marvis agent 的 `6`，不是账号的 QC/WX 码（1/2）。 */
+const LOGIN_TYPE_PC_MARVIS = '6'
+
+// ── 设备指纹（2026-12-18 起必须真签，随机票必 4100404）────────────────────
 //
-// ⚠ 实测结论（同一 token、同一 guid）：
-//     真 uskey / 随机 376 字节 / 空串 / 删掉 uskey 字段            → 200
-//     qimei36 = "000…0"（伪造非空）                              → 403 风控
-//     MarvisExt 只留 {} / {guid,nonce}                            → 200
-//     删掉整个 Ual-Access-MarvisExt 头                            → 403 风控
-//   即：**头必须存在**，但里面只有 guid 被校验；qimei36 要么真、要么别给。
-//   native/ Beacon SDK 是**可选增强**，缺失不阻塞任何流程。
+// 结论来源（实测 2026-12-27）：/v1/chat/completions 校验 `Ual-Access-MarvisExt.uskey`
+// 是**本次请求**由 Beacon SDK 用 `bus_info` 现签的票。随机 base64、以及旧 SDK 的
+// 524 字符票都会被 403 4100404。修复在 facron2004/magpie-marvis-fix 0.2.61：
+// 纯 JS 本地签出 504 字符 uskey（算法来自 MiraiHub，MIT），只需一个 36 位 hex 的
+// `qimei36`（本机真实设备号，来自原生 Marvis 客户端的 beacon 数据）。
+// 实测：换 loginType=6 + 本地签 uskey + qimei36 → 200；其余组合 4100404。
+
+const QIMEI36_RX = /^[0-9a-f]{36}$/i
+let detectedQimei36 = ''
+let detectedQimei36Done = false
+
+/** 找本机 qimei36：插件目录 native/qimei36.txt，其次原生 Marvis 客户端 beacon 库里的 `"A153"` 字段 */
+function detectQimei36() {
+  if (detectedQimei36Done) return detectedQimei36
+  detectedQimei36Done = true
+  let pluginRoot = ''
+  try {
+    pluginRoot = dirname(dirname(fileURLToPath(import.meta.url)))
+  } catch {
+    pluginRoot = ''
+  }
+  if (pluginRoot) {
+    for (const dir of [pluginRoot, join(pluginRoot, 'native')]) {
+      for (const name of ['qimei36.txt', 'qimei.txt']) {
+        try {
+          const v = readFileSync(join(dir, name), 'utf8').trim().toLowerCase()
+          if (QIMEI36_RX.test(v)) {
+            detectedQimei36 = v
+            return v
+          }
+        } catch {
+          /* 没有这个文件就继续找 */
+        }
+      }
+    }
+  }
+  const dbDir = process.env.APPDATA ? join(process.env.APPDATA, 'Tencent', 'Marvis', 'db') : ''
+  if (dbDir && existsSync(dbDir)) {
+    try {
+      for (const name of readdirSync(dbDir)) {
+        if (!/\.db$/i.test(name)) continue
+        const file = join(dbDir, name)
+        try {
+          if (statSync(file).size > 64 * 1024 * 1024) continue
+          const text = readFileSync(file).toString('latin1')
+          const m = /"A153"\s*:\s*"([0-9a-f]{36})"/i.exec(text)
+          if (m) {
+            detectedQimei36 = m[1].toLowerCase()
+            return detectedQimei36
+          }
+        } catch {
+          /* 单个库读失败不影响其它库 */
+        }
+      }
+    } catch {
+      /* 目录不可读就放弃 */
+    }
+  }
+  return ''
+}
+
+/** 当前可用的 qimei36：环境变量 MARVIS_QIMEI36 优先，其次本机原生客户端数据 */
+export function marvisQimei36() {
+  const env = String(process.env.MARVIS_QIMEI36 ?? '').trim().toLowerCase()
+  if (QIMEI36_RX.test(env)) return env
+  return detectQimei36()
+}
+
+/** 测试用：清掉本机探测缓存 */
+export function marvisResetFingerprintCache() {
+  detectedQimei36 = ''
+  detectedQimei36Done = false
+}
+
+function hex32() {
+  return randomUUID().replace(/-/g, '')
+}
 
 /**
- * 一次性设备指纹（uskey）：每次现签 376 字节随机再 base64。
- *
- * codearts 的做法（marvis.ts `uskeyOf`）：现签的代价可忽略，还能规避
- * 「同一指纹被服务端按使用次数判定」这类不可见风险。
+ * 一次模型请求的 Marvis 上下文：busInfo 与请求头共用同一份（uskey 票里绑的就是它）。
  */
-function syntheticUskey() {
-  return randomBytes(USKEY_BYTES).toString('base64')
+export function marvisRequestIdentity(acct, opts = {}) {
+  const agentTag = opts.agentTag || AGENT_TAG
+  const scene = opts.scene || SCENE
+  const model = opts.model || 'main-auto'
+  const conversationId = opts.conversationId || `conv_${hex32()}`
+  const responseId = opts.responseId || `resp_${hex32()}`
+  const nonce = opts.nonce || randomUUID()
+  const busInfo = [
+    `marvisAgentTag=${agentTag}`,
+    `marvisConversationID=${conversationId}`,
+    `marvisResponseID=${responseId}`,
+    `marvisScene=${scene}`,
+    `model=${model}`,
+    `nonce=${nonce}`,
+    `originOpenID=${acct?.openid ?? ''}`,
+  ].join('&')
+  return { agentTag, scene, model, conversationId, responseId, nonce, loginType: LOGIN_TYPE_PC_MARVIS, busInfo }
 }
 
 // ── 请求头 ─────────────────────────────────────────────────────────────────
 
 /**
  * 模型网关要求的 `Ual-Access-MarvisExt`。
- * 字段照抄 Marvis agent 的 build_llm_auth_headers；上游按原文字符串处理，**不能有空格**。
+ * 字段顺序与官方客户端逐字段核对过（上游按原文字符串校验，多一个字段、顺序错都被判风控）。
  */
-function marvisExt(acct) {
+function marvisExt(acct, identity) {
+  const qimei = marvisQimei36()
+  // 有 qimei36 就必须真签；没有时只能退回旧随机票（会 4100404，但不阻塞别的流程）
+  const uskey = qimei ? mintUskey(qimei, identity.busInfo) : randomBytes(USKEY_BYTES).toString('base64')
   return JSON.stringify({
+    ...(qimei ? { qimei36: qimei } : {}),
     osVersion: 'Windows-10-10.0.26200',
     guid: acct.guid ?? '',
-    uskey: syntheticUskey(),
-    nonce: randomUUID(),
-    reqScene: 1,
+    uskey,
+    nonce: identity.nonce,
+    reqScene: 0,
     taskType: 'user',
-    clientVersion: acct.clientVersion ?? CLIENT_VERSION,
+    clientVersion: AGENT_CLIENT_VERSION,
+    clientPlatform: 'Windows',
+    clientPlatformVersion: CLIENT_PLATFORM_VERSION,
     isIoa: false,
   })
 }
 
 /**
  * 模型网关的完整请求头。
- * ⚠ uskey 每请求现签（同一 uskey 只给 2 次，第 3 次 403），所以头必须每次重建。
+ * ⚠ uskey 每请求现签（绑定本次 busInfo），所以头必须每次重建。
  */
 function llmHeaders(acct, opts = {}) {
+  const identity = marvisRequestIdentity(acct, opts)
   return {
     Accept: 'application/json',
     'Content-Type': 'application/json',
@@ -116,18 +213,21 @@ function llmHeaders(acct, opts = {}) {
     'X-Stainless-Runtime-Version': '3.11.9',
     'X-Stainless-Async': 'async:asyncio',
     'X-Stainless-Raw-Response': 'true',
+    'x-stainless-read-timeout': '600.0',
+    'x-stainless-retry-count': '0',
     Authorization: 'Bearer placeholder',
     'Ual-Access-Openid': acct.openid,
     'Ual-Access-Access-Token': acct.accessToken,
-    'Ual-Access-Login-Type': acct.loginType ?? '1',
+    'Ual-Access-Login-Type': identity.loginType,
     'Ual-Access-Guid': acct.guid ?? '',
-    'Marvis-AgentTag': opts.agentTag ?? 'auto_discovery',
-    'Marvis-Conversation-ID': opts.conversationId ?? '',
-    'Marvis-Response-ID': opts.responseId ?? '',
-    'Marvis-Scene': opts.scene ?? SCENE,
+    'Ual-Access-Requestid': identity.responseId,
+    'Marvis-AgentTag': identity.agentTag,
+    'Marvis-Conversation-ID': identity.conversationId,
+    'Marvis-Response-ID': identity.responseId,
+    'Marvis-Scene': identity.scene,
     'Marvis-Protocol-Version': '1000',
     'X-Device-GUID': acct.guid ?? '',
-    'Ual-Access-MarvisExt': marvisExt(acct),
+    'Ual-Access-MarvisExt': marvisExt(acct, identity),
   }
 }
 
@@ -662,7 +762,8 @@ async function chat(acct, request, opts = {}) {
 
   let headers
   try {
-    headers = llmHeaders(acct, { agentTag: 'auto_discovery' })
+    const identityModel = parsed && typeof parsed.model === 'string' && parsed.model ? parsed.model : 'main-auto'
+    headers = llmHeaders(acct, { agentTag: AGENT_TAG, scene: SCENE, model: identityModel })
   } catch (err) {
     return errorResponse(503, 'header_unavailable', `请求头构造失败：${err?.message ?? err}`)
   }
@@ -670,10 +771,10 @@ async function chat(acct, request, opts = {}) {
   // ⚠ 合并方向必须**反过来**：上游头先铺底，调用方只补协议头之外的东西。
   //   早前是「调用方的 contentType 覆盖我们的」，一旦宿主传 `text/event-stream`
   //   就把 `application/json` 盖掉，上游按非 JSON 拒（参考 loader 也是这个方向）。
+  const protocolHeader = /^(content-(type|length|encoding)|authorization|user-agent|x-stainless-.*|ual-access-.*|marvis-.*|x-device-guid)$/i
   for (const [key, value] of Object.entries(request?.headers ?? {})) {
     if (typeof value !== 'string') continue
-    if (/^content-(type|length|encoding)$/i.test(key)) continue
-    if (key.toLowerCase() === 'authorization') continue
+    if (protocolHeader.test(key)) continue
     headers[key] = value
   }
   // body 被改写过 → 让 fetch 重算长度
@@ -736,24 +837,26 @@ async function chat(acct, request, opts = {}) {
     })
   }
   if (RISK_BLOCK.test(text)) {
-    // ⚠️ issue #20：早前这里写「通常是一次性 uskey 用完了，重试即可」，这是**未经验证的
-    //    因果**。uskey 由 `marvisExt()` 每请求现签（src/marvis.mjs:104），根本不存在
-    //    「用完」；而报障人的现象是「登录后测试模型即 4100404」，重试不会变。把编出来的
-    //    成因写进用户可见文案，会让人一直重试下去 —— 换成只报观察到的事实，并把能自己
-    //    核对的三项一起带出来（槽位 / guid 是否随请求带 / loginType）。
+    // ⚠️ issue #20：4100404 的成因（2026-12-27 实测）是模型网关要求
+    //    `Ual-Access-MarvisExt.uskey` 由本次 `bus_info` + 真 `qimei36` 现签（504 字符），
+    //    并且要 PC Marvis agent 协议头（loginType 6、agent_chat、main、reqScene 0）。
+    //    本模块已按该协议构造；若仍命中，优先核对本机 `qimei36` 是否取到
+    //    （`MARVIS_QIMEI36` 或插件目录 `qimei36.txt` / `native/qimei36.txt`）。
+    //    文案只报观察到的事实，不编「uskey 用尽」「设备 guid 缺失」这类因果。
     const slot = parsed?.model ?? '(未指定)'
-    const guidState = String(acct.guid ?? '') !== '' ? '已随请求带' : '**缺失**（上游按 -109 或风控处理）'
+    const qimei = marvisQimei36()
     return errorResponse(
       503,
       'risk_blocked',
       `上游风控拦截（4100404）：${text.slice(0, 200)}。`
-        + `服务端只回这条通用文案，没有给出具体成因，因此不能断定重试一定有效。`
-        + `已排除一项：不是 uskey 用尽（uskey 每次请求现签）。`
-        + `可自查：槽位 ${slot}、设备 guid ${guidState}、loginType ${acct.loginType ?? '1'}。`
-        + `该槽位自 2026-11-14 起就是本插件的默认上行槽位（所有用户同一个），`
-        + `单凭这条文案推不出是账号、设备还是槽位被拦；本机一次实测里换账号、换槽位、`
-        + `换请求头形态均无改善，所以别把重试当解法——继续拿真账号试只会消耗信任度，`
-        + `直接报故障等上游处理。`,
+        + `服务端只回这条通用文案，没有给出具体成因，重试不一定有效。`
+        + `已按官方 PC agent 协议发送（loginType 6、agent_chat、`
+        + `${qimei ? 'uskey 由本机 qimei36 本地现签' : '缺 qimei36，uskey 只能退回旧随机票（必 4100404）'}）。`
+        + `可核对：槽位 ${slot}、本机 qimei36 `
+        + `${qimei ? '已取到' : '未取到（请设 MARVIS_QIMEI36 或在插件目录放 qimei36.txt）'}。`
+        + `该槽位自 2026-11-14 起就是本插件的默认上行槽位（所有用户同一个）；`
+        + `单凭这条文案推不出是账号、设备还是槽位被拦，别把重试当解法——`
+        + `继续拿真账号试只会消耗信任度，直接报故障等上游处理。`,
     )
   }
   // 3000101：上游随机瞬时参数抖动 —— 不是额度/限流问题，换号（或重发）可翻盘。
@@ -2189,7 +2292,7 @@ export {
   sanitizeChatBody as marvisSanitizeChatBody,
   rewriteIdentityMessages as marvisRewriteIdentityMessages,
   dropEmptyTools as marvisDropEmptyTools,
-  syntheticUskey as marvisSyntheticUskey,
+  mintUskey as marvisMintUskey,
   marvisErrorBodyOf as marvisErrorBodyOf,
   marvisBusinessCode as marvisBusinessCode,
   isTransientMarvisInvalidParameter as marvisIsTransientInvalidParameter,

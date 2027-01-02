@@ -49,7 +49,9 @@ Our Free Model（ofm）没有的，或已有实现但真机协议坑没修对的
 不包含读取其它进程内存或导入本机登录态的实现。新域名与 OAuth app id 待 maintainer 确认，
 因此它的社区 registry 登记单独一条 PR（渠道本身自 0.13.12 起随包）。
 
-三条需要知会的行为：请求头 `Marvis-Scene` 固定 `preload_summary`（正常计费，无免额度旁路）；
+三条需要知会的行为：请求头 `Marvis-Scene` 固定 `agent_chat`、`Ual-Access-Login-Type` 固定 `6`，
+`Ual-Access-MarvisExt.uskey` 用本机 `qimei36` 现签（`src/marvis-uskkey.mjs`，算法来自 MiraiHub，MIT；
+无 `qimei36` 时退回随机票），无免额度旁路；
 发请求前会把 `system` / `developer` 消息里点名 Claude / Codex / OpenAI 等厂商的**身份句本体**
 换成中性的中文身份句（上游把英文身份句判为 `4100406`），句后约束与 `user` 消息保持原样；
 AutoClaw（国际 / 国内）发请求前会把**首条 system** 里点名竞品 agent 的**人设整句**
@@ -92,6 +94,19 @@ TRAE、Cline、Raccoon、MiniMax Code、ZCode、Gemini 等）本插件**不重�
 - 极验（Geetest）：登录页加载**官方** `https://static.geetest.com/static/tools/gt.js`。
   本插件**不破解、不模拟**滑块，只把官方回调给出的 `challenge` / `validate` / `seccode`
   原样提交给账号后端。
+
+### 腾讯 Marvis 渠道（`hub-marvis`）— uskey 本地签名
+
+- **来源**：`src/marvis-uskkey.mjs` 的 uskey 本地签名算法来自 MiraiHub（MIT，
+  Copyright (c) 2026 HanHan666666、Copyright (c) 2026 Chris）的
+  `admin/platform/marvis/core/uskey_local.py`，经 `facron2004/magpie-marvis-fix`（MIT）
+  的 `src/marvis/local-uskey.mjs` 移植（该文件与本仓库副本 SHA-256 相同，逐字节同源；
+  上游另注明 JS 版参考了 `try2223/magpie-marvis-2api`（MIT））。许可原文随包发布：
+  [LICENSES/marvis-uskkey-MIT.txt](./LICENSES/marvis-uskkey-MIT.txt)（照录
+  [xiaofan6ya/MiraiHub](https://github.com/xiaofan6ya/MiraiHub) 的 LICENSE）。
+- **范围**：只包含纯 JS 的本地签票实现（TEA + AES-128-CBC），不含任何客户端二进制或凭据。
+- **商标**：Marvis / 腾讯及其模型名归腾讯及其各自权利人所有。本插件只让用户用
+  **自己的账号**访问腾讯已开通的服务。
 
 ### 七牛云渠道（`hub-qiniu`）— 移植自 lakegan/opencode-qiniu-auth
 
