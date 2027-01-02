@@ -850,7 +850,8 @@ async function chat(acct, request, opts = {}) {
       'risk_blocked',
       `上游风控拦截（4100404）：${text.slice(0, 200)}。`
         + `服务端只回这条通用文案，没有给出具体成因，重试不一定有效。`
-        + `已按官方 PC agent 协议发送（loginType 6、agent_chat、本地签 uskey）。`
+        + `已按官方 PC agent 协议发送（loginType 6、agent_chat、`
+        + `${qimei ? 'uskey 由本机 qimei36 本地现签' : '缺 qimei36，uskey 只能退回旧随机票（必 4100404）'}）。`
         + `可核对：槽位 ${slot}、本机 qimei36 `
         + `${qimei ? '已取到' : '未取到（请设 MARVIS_QIMEI36 或在插件目录放 qimei36.txt）'}。`
         + `该槽位自 2026-11-14 起就是本插件的默认上行槽位（所有用户同一个）；`

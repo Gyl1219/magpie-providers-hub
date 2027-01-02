@@ -326,6 +326,33 @@ if (!existsSync(MARVIS_URL)) {
     })
   })
 
+  test('错误分流：无 qimei36 时 4100404 文案如实说「退回旧随机票」，不说本地现签', async () => {
+    const savedQimei = process.env.MARVIS_QIMEI36
+    const savedAppData = process.env.APPDATA
+    delete process.env.MARVIS_QIMEI36
+    process.env.APPDATA = join(tmpdir(), `marvis-no-appdata-${process.pid}`)
+    marvisResetFingerprintCache()
+    try {
+      const { impl } = recorder(() => json({ code: 4100404, msg: '风控拦截' }, 403))
+      await withMockFetch(impl, async () => {
+        const res = await marvisChannel.chat(ACCT, { body: { model: 'deepseek-v4-pro-external', messages: [] } })
+        assert.equal(res.status, 503)
+        const error = (await res.json()).error
+        assert.equal(error.code, 'risk_blocked')
+        // 没 qimei36 时 marvisExt 发的是 376 字节随机票 —— 文案不能还说 uskey 是本地现签的
+        assert.ok(/旧随机票/.test(error.message), '缺 qimei36 时文案要说清 uskey 只能退回旧随机票')
+        assert.ok(!/本地现签/.test(error.message), '缺 qimei36 时不得声称 uskey 本地现签')
+        assert.ok(/qimei36 未取到/.test(error.message), '缺 qimei36 时文案要如实说未取到')
+      })
+    } finally {
+      if (savedQimei === undefined) delete process.env.MARVIS_QIMEI36
+      else process.env.MARVIS_QIMEI36 = savedQimei
+      if (savedAppData === undefined) delete process.env.APPDATA
+      else process.env.APPDATA = savedAppData
+      marvisResetFingerprintCache()
+    }
+  })
+
   test('guid 缺失不白打上游：直接 401 摘号重登，而不是 503 风控', async () => {
     const { impl, calls } = recorder(() => json({ code: 4100404, msg: '风控拦截' }, 403))
     await withMockFetch(impl, async () => {
